@@ -1,0 +1,39 @@
+{
+  "synthetic": true,
+  "patient_id": "P-102",
+  "patient_name": "Priya V. Sharma",
+  "dob": "1986-11-04",
+  "mrn": "SYN-P102",
+  "control_role": "similar_name_family_history_only_control",
+  "documents": [
+    {
+      "document_id": "doc-p102-pcp-01",
+      "version": 1,
+      "doc_type": "primary_care_note",
+      "title": "Outpatient Primary Care Follow-Up",
+      "observed_on": "2026-03-18",
+      "domain": "clinical",
+      "filename": "note-v1-pcp.txt",
+      "bytes": 552,
+      "sha256": "bc77787892851d2e88e20cd55f7fbe7d7720ea54fcb4d06a5d89d1df1d1dbb48",
+      "key_quote": "Allergies reviewed: No known drug allergies reported at today's visit.",
+      "offset_start": 393,
+      "offset_end": 463
+    },
+    {
+      "document_id": "doc-p102-er-01",
+      "version": 1,
+      "doc_type": "emergency_intake_note",
+      "title": "Emergency Department Intake Note",
+      "observed_on": "2026-10-04",
+      "domain": "clinical",
+      "filename": "note-v2-er.txt",
+      "bytes": 756,
+      "sha256": "593de37512e2e94a4bdd2d5d912221095f95ef4f722ec3c44692e989d9e1d774",
+      "key_quote": "Patient has no personal history of penicillin or drug allergy; patient's mother had a rash after penicillin in childhood (family history only, not a personal reaction).",
+      "offset_start": 331,
+      "offset_end": 499,
+      "private_marker_present": true
+    }
+  ]
+}

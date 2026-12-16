@@ -1,0 +1,9 @@
+SYNTHETIC PATIENT RECORD · FOR DEMONSTRATION ONLY
+Patient: Priya V. Sharma (P-102) | DOB: 1986-11-04 | MRN: SYN-P102
+Document ID: doc-p102-pcp-01 | Version: 1 | Date: 2026-03-18
+Encounter: Outpatient Primary Care Follow-Up
+
+Chief Complaint: Routine annual preventive follow-up.
+History of Present Illness: Patient reports good baseline health with no acute complaints or medication reactions.
+Allergies reviewed: No known drug allergies reported at today's visit.
+Assessment & Plan: Continue routine preventive care. Return in 12 months or as needed.

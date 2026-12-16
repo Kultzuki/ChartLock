@@ -2,12 +2,13 @@ use crate::{GatewayError, metadata_matches, provider_failure};
 use chartlock_core::{
     AuthenticatedPrincipal, ClinicalDocument, FactLifecycleState, HandoffCitation,
     MedicationRuleEvaluation, POLICY_VERSION, PackDomain, PharmacyOutcome, Role, RuntimeMode,
-    ShareableFactPayload, evaluate_medication_order, sha256_hex, validate_clinical_correction,
-    validate_handoff_citations,
+    ShareableFactPayload, evaluate_medication_order, patient_receipt_prefix, sha256_hex,
+    validate_clinical_correction, validate_handoff_citations,
 };
 use chartlock_db::{
     AuditEventInsert, DbRepo, DecisionDependencyInsert, DecisionDependencyRecord, DecisionRecord,
-    ExpectedDecisionEvidence, FactVersionRecord,
+    ExpectedDecisionEvidence, FactVersionRecord, build_decision_integrity, canonicalize_json,
+    compute_approval_sha256, compute_decision_seal, compute_dependencies_records_sha256,
 };
 use chartlock_meko::MekoAdapter;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -94,57 +95,58 @@ pub struct HistoricalReplayView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BillingPreview {
+    pub claim: chartlock_core::BillingClaim,
+    pub existing_decision: Option<DecisionRecord>,
+    pub dependency_count: i64,
+    pub observed_lookup_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillingWorkspaceView {
     pub patient_id: String,
     pub patient_name: String,
+    pub dob: String,
+    pub mrn: String,
     pub claim: chartlock_core::BillingClaim,
     pub latest_decision: Option<DecisionRecord>,
-    pub unaffected_by_clinical_correction: bool,
+    pub decision_status: Option<String>,
+    pub dependency_count: i64,
+    pub observed_lookup_count: i64,
+    pub independent_of_clinical_records: bool,
 }
 
-pub fn build_what_changed_summary(
-    documents: &[ClinicalDocument],
-    fact_versions: &[FactVersionRecord],
-    decisions: &[DecisionRecord],
-    mode: RuntimeMode,
-) -> WhatChangedSummary {
-    let addendum_loaded = documents.iter().any(|d| d.document_id == ADDENDUM_DOC_ID);
-    let mode_str = mode.as_str();
+pub struct WhatChangedEvidence<'a> {
+    pub documents: &'a [ClinicalDocument],
+    pub fact_versions: &'a [FactVersionRecord],
+    pub dependent_on_original: &'a [DecisionRecord],
+    pub current_pharmacy_after_withdrawal: Option<&'a DecisionRecord>,
+    pub revised_handoff: Option<&'a DecisionRecord>,
+    pub drug_name: &'a str,
+    pub mode: RuntimeMode,
+}
+
+pub fn build_what_changed_summary(ev: WhatChangedEvidence<'_>) -> WhatChangedSummary {
+    let documents = ev.documents;
+    let fact_versions = ev.fact_versions;
+    let dependent_on_original = ev.dependent_on_original;
+    let current_pharmacy_after_withdrawal = ev.current_pharmacy_after_withdrawal;
+    let revised_handoff = ev.revised_handoff;
+    let mode_str = ev.mode.as_str();
+
+    let addendum_loaded = documents.iter().any(|d| d.doc_type == "signed_addendum");
 
     let original_fact = fact_versions.iter().find(|f| {
         !f.is_withdrawal && matches!(f.status.as_str(), "published_verified" | "superseded")
     });
     let correction_fact = fact_versions.iter().find(|f| f.is_withdrawal);
 
-    let outdated_pharmacy = decisions.iter().find(|d| {
-        d.role == "pharmacy"
-            && d.mode == mode_str
-            && d.status == "outdated"
-            && d.outcome == "review_required"
-    });
-    let current_pharmacy_after_withdrawal = correction_fact.and_then(|cf| {
-        decisions.iter().find(|d| {
-            d.role == "pharmacy"
-                && d.mode == mode_str
-                && d.status == "current"
-                && d.fact_version == Some(cf.version)
-        })
-    });
-    let outdated_handoff = decisions.iter().find(|d| {
-        d.role == "clinical"
-            && d.mode == mode_str
-            && d.status == "outdated"
-            && d.outcome == "handoff_prepared"
-    });
-    let revised_handoff = correction_fact.and_then(|cf| {
-        decisions.iter().find(|d| {
-            d.role == "clinical"
-                && d.mode == mode_str
-                && d.status == "current"
-                && d.outcome == "handoff_prepared"
-                && d.fact_version == Some(cf.version)
-        })
-    });
+    let linked_pharmacy = dependent_on_original
+        .iter()
+        .find(|d| d.role == "pharmacy" && d.mode == mode_str);
+    let linked_handoff = dependent_on_original
+        .iter()
+        .find(|d| d.role == "clinical" && d.mode == mode_str && d.outcome == "handoff_prepared");
 
     let correction_state = match correction_fact.map(|f| f.status.as_str()) {
         None if addendum_loaded => "addendum_loaded",
@@ -186,11 +188,11 @@ pub fn build_what_changed_summary(
         ),
         "revised_complete" => (
             "No further action needed",
-            "Affected decisions are marked outdated and replaced with verified post-correction records. Original history remains inspectable.",
+            "Dependent decisions are marked outdated and replaced with verified post-correction records. Original history remains inspectable.",
         ),
         "rejected" => (
             "Assigned clinician",
-            "Withdrawal draft was declined. The original shared report and current decisions remain active.",
+            "Withdrawal draft was declined. The original shared report and any existing decisions remain active.",
         ),
         _ => (
             "Assigned clinician",
@@ -202,6 +204,11 @@ pub fn build_what_changed_summary(
     let mut rows = Vec::new();
 
     if has_correction {
+        let orig_before = if original_fact.is_some() {
+            "Active"
+        } else {
+            "Not shared"
+        };
         let orig_after = match original_fact.map(|f| f.status.as_str()) {
             Some("superseded") => ("Withdrawn", "withdrawn"),
             Some("published_verified") => ("Active", "unchanged"),
@@ -210,7 +217,7 @@ pub fn build_what_changed_summary(
         rows.push(WhatChangedRow {
             item_key: "original_report".into(),
             label: "Original reaction report".into(),
-            before_status: "Active".into(),
+            before_status: orig_before.into(),
             after_status: orig_after.0.into(),
             state_tone: orig_after.1.into(),
             detail: match original_fact {
@@ -230,35 +237,63 @@ pub fn build_what_changed_summary(
             replayable: false,
         });
 
-        let (pharm_after, pharm_tone, pharm_detail, pharm_id) = if let Some(od) = outdated_pharmacy
+        let (pharm_before, pharm_after, pharm_tone, pharm_detail, pharm_id) = if let Some(pd) =
+            linked_pharmacy
         {
-            if current_pharmacy_after_withdrawal.is_some() {
-                (
-                    "Outdated (re-checked)",
-                    "outdated",
-                    "Earlier review-required alert marked outdated; Pharmacy completed a fresh check on the withdrawal.",
-                    Some(od.decision_id),
-                )
+            let before_label = match pd.outcome.as_str() {
+                "review_required" => "Review required",
+                "history_unresolved" => "History unresolved",
+                "no_match_in_scope" => "No match in scope",
+                other => other,
+            };
+            if pd.status == "outdated" {
+                if current_pharmacy_after_withdrawal.is_some() {
+                    (
+                        before_label,
+                        "Outdated (re-checked)",
+                        "outdated",
+                        "Earlier review-required alert marked outdated; Pharmacy completed a fresh check on the withdrawal.",
+                        Some(pd.decision_id),
+                    )
+                } else {
+                    (
+                        before_label,
+                        "Outdated",
+                        "outdated",
+                        "Directly depended on the withdrawn report. Pharmacy must re-check shared history.",
+                        Some(pd.decision_id),
+                    )
+                }
             } else {
                 (
-                    "Outdated",
-                    "outdated",
-                    "Directly depended on the withdrawn report. Pharmacy must re-check shared history.",
-                    Some(od.decision_id),
+                    before_label,
+                    before_label,
+                    "unchanged",
+                    "Current Pharmacy alert directly depends on the earlier report and will become outdated if withdrawal is approved.",
+                    Some(pd.decision_id),
                 )
             }
+        } else if let Some(post_pd) = current_pharmacy_after_withdrawal {
+            (
+                "Not run",
+                "Checked after withdrawal",
+                "updated",
+                "No prior Pharmacy alert depended on the earlier report; Pharmacy completed a fresh check on the verified withdrawal.",
+                Some(post_pd.decision_id),
+            )
         } else {
             (
-                "Review required",
-                "unchanged",
-                "Current Pharmacy alert will become outdated if withdrawal is approved.",
+                "Not run",
+                "No prior alert",
+                "preserved",
+                "No Pharmacy decision depended on the earlier report before this correction.",
                 None,
             )
         };
         rows.push(WhatChangedRow {
             item_key: "pharmacy_alert".into(),
             label: "Pharmacy alert".into(),
-            before_status: "Review required".into(),
+            before_status: pharm_before.into(),
             after_status: pharm_after.into(),
             state_tone: pharm_tone.into(),
             detail: pharm_detail.into(),
@@ -266,27 +301,38 @@ pub fn build_what_changed_summary(
             replayable: pharm_id.is_some(),
         });
 
-        let (handoff_after, handoff_tone, handoff_detail, handoff_id) = if let Some(oh) =
-            outdated_handoff
-        {
-            (
-                "Outdated",
-                "outdated",
-                "Indirectly depended on the withdrawn report via the Pharmacy alert. Preserved as historical.",
-                Some(oh.decision_id),
-            )
-        } else {
-            (
-                "Current",
-                "unchanged",
-                "Current clinical handoff will become outdated if withdrawal is approved.",
-                None,
-            )
-        };
+        let (handoff_before, handoff_after, handoff_tone, handoff_detail, handoff_id) =
+            if let Some(hd) = linked_handoff {
+                if hd.status == "outdated" {
+                    (
+                        "Current",
+                        "Outdated",
+                        "outdated",
+                        "Indirectly depended on the withdrawn report via the Pharmacy alert. Preserved as historical.",
+                        Some(hd.decision_id),
+                    )
+                } else {
+                    (
+                        "Current",
+                        "Current",
+                        "unchanged",
+                        "Current clinical handoff indirectly depends on the earlier report and will become outdated if withdrawal is approved.",
+                        Some(hd.decision_id),
+                    )
+                }
+            } else {
+                (
+                    "Not created",
+                    "No prior handoff",
+                    "preserved",
+                    "No clinical handoff depended on the earlier report before this correction.",
+                    None,
+                )
+            };
         rows.push(WhatChangedRow {
             item_key: "clinical_handoff".into(),
             label: "Clinical handoff".into(),
-            before_status: "Current".into(),
+            before_status: handoff_before.into(),
             after_status: handoff_after.into(),
             state_tone: handoff_tone.into(),
             detail: handoff_detail.into(),
@@ -306,6 +352,13 @@ pub fn build_what_changed_summary(
                 "Update pending",
                 "pending",
                 "Waiting for withdrawal delivery and fresh Pharmacy check before preparing a revised handoff.",
+                None,
+            )
+        } else if correction_state == "verified" && current_pharmacy_after_withdrawal.is_some() {
+            (
+                "Ready to prepare",
+                "pending",
+                "Pharmacy completed a fresh check on the verified withdrawal. You can now prepare the revised handoff.",
                 None,
             )
         } else if correction_state == "verified" {
@@ -334,13 +387,15 @@ pub fn build_what_changed_summary(
             replayable: rev_id.is_some(),
         });
 
+        // Clinical role has zero access to billing claims or billing decision status.
+        // Never expose claim IDs or assert billing outcomes from the Clinical workspace.
         rows.push(WhatChangedRow {
             item_key: "billing_claim".into(),
-            label: "Billing claim (CLM-101-8842)".into(),
-            before_status: "Current".into(),
-            after_status: "Unchanged".into(),
-            state_tone: "unchanged".into(),
-            detail: "Unaffected control — Billing never depended on clinical reaction records. Inspectable in the Billing view.".into(),
+            label: "Billing records".into(),
+            before_status: "Restricted to Billing".into(),
+            after_status: "Verify in Billing".into(),
+            state_tone: "preserved".into(),
+            detail: "Clinical role cannot access billing claims or administrative status. Open the Billing view to check whether an independent claim record existed and remained current.".into(),
             decision_id: None,
             replayable: false,
         });
@@ -351,7 +406,7 @@ pub fn build_what_changed_summary(
             before_status: "Recorded".into(),
             after_status: "Preserved".into(),
             state_tone: "preserved".into(),
-            detail: "All prior approvals, hashes, and outdated decisions remain intact for authorized historical replay.".into(),
+            detail: "All prior approvals, integrity seals, and outdated decisions remain intact for authorized historical replay.".into(),
             decision_id: None,
             replayable: false,
         });
@@ -363,7 +418,10 @@ pub fn build_what_changed_summary(
         correction_state: correction_state.into(),
         next_actor: next_actor.into(),
         next_action_summary: next_action_summary.into(),
-        safety_notice: "Withdrawing the earlier report removes an unconfirmed alert, but it does not establish that Amoxicillin/clavulanate is safe.".into(),
+        safety_notice: format!(
+            "Withdrawing the earlier report removes an unconfirmed alert, but it does not establish that {} is safe.",
+            ev.drug_name
+        ),
         original_fact_version: original_fact.map(|f| f.version),
         correction_fact_version: correction_fact.map(|f| f.version),
         rows,
@@ -376,6 +434,15 @@ pub async fn load_signed_addendum_impl(
     patient_id: &str,
     fixtures_root: &Path,
 ) -> Result<ClinicalDocument, GatewayError> {
+    let profile = db
+        .get_patient_profile(patient_id)
+        .await?
+        .ok_or_else(|| GatewayError::Forbidden("Access denied".into()))?;
+    if !profile.supports_addendum || patient_id != "P-101" {
+        return Err(GatewayError::Validation(
+            "No signed attribution addendum is configured for this patient.".into(),
+        ));
+    }
     let path = fixtures_root.join("p101/note-v3-addendum.txt");
     let content = std::fs::read_to_string(&path).map_err(|e| {
         GatewayError::SourceUnavailable(format!("addendum fixture unavailable: {e}"))
@@ -392,8 +459,7 @@ pub async fn load_signed_addendum_impl(
         content_sha256: content_sha256.clone(),
         private_marker_present: false,
     };
-    let stored = db.insert_clinical_document(&doc).await?;
-    db.record_audit(AuditEventInsert {
+    let audit = AuditEventInsert {
         run_id: None,
         session_id: Some(principal.session_id),
         actor_principal_id: principal.principal_id.clone(),
@@ -405,19 +471,19 @@ pub async fn load_signed_addendum_impl(
         purpose: "medication_reconciliation_review".to_string(),
         result: "loaded".to_string(),
         evidence_refs_json: serde_json::json!([
-            {"doc_id": stored.document_id, "version": stored.version, "sha256": content_sha256}
+            {"doc_id": doc.document_id, "version": doc.version, "sha256": content_sha256}
         ]),
         sanitized_summary: format!(
             "Loaded signed clinical addendum {} v{} for clinical review.",
-            stored.document_id, stored.version
+            doc.document_id, doc.version
         ),
         provider_request_id: None,
         meko_conversation_id: None,
         latency_ms: Some(1),
         input_tokens: None,
         output_tokens: None,
-    })
-    .await?;
+    };
+    let stored = db.insert_clinical_document_with_audit(&doc, &audit).await?;
     Ok(stored)
 }
 
@@ -455,7 +521,7 @@ pub async fn propose_correction_withdrawal_impl(
 
     let all_versions = db.list_all_fact_versions(patient_id, "clinical").await?;
     let next_version = all_versions.iter().map(|f| f.version).max().unwrap_or(1) + 1;
-    let receipt = format!("R-P101-W{next_version}");
+    let receipt = format!("{}-W{next_version}", patient_receipt_prefix(patient_id));
     let signed_at = DateTime::parse_from_rfc3339("2026-10-05T14:20:00Z")
         .unwrap()
         .with_timezone(&Utc);
@@ -535,9 +601,7 @@ pub async fn propose_correction_withdrawal_impl(
         updated_at: Utc::now(),
     };
 
-    let saved = db.save_proposal(record).await?;
-
-    db.record_audit(AuditEventInsert {
+    let proposal_audit = AuditEventInsert {
         run_id: Some(run_id),
         session_id: Some(principal.session_id),
         actor_principal_id: principal.principal_id.clone(),
@@ -547,25 +611,26 @@ pub async fn propose_correction_withdrawal_impl(
         patient_id: patient_id.to_string(),
         pack_domain: Some("clinical".to_string()),
         purpose: "medication_reconciliation_review".to_string(),
-        result: saved.status.clone(),
+        result: record.status.clone(),
         evidence_refs_json: serde_json::json!({
-            "fact_id": saved.fact_id,
-            "fact_version": saved.version,
+            "fact_id": record.fact_id,
+            "fact_version": record.version,
             "supersedes_version": prior_fact.version,
-            "addendum_doc_id": saved.source_doc_id,
-            "addendum_doc_version": saved.source_doc_version
+            "addendum_doc_id": record.source_doc_id,
+            "addendum_doc_version": record.source_doc_version
         }),
         sanitized_summary: format!(
-            "Proposed withdrawal {} v{} superseding v{} for clinician disclosure review.",
-            saved.fact_id, saved.version, prior_fact.version
+            "Proposed withdrawal {} v{{version}} superseding v{} for clinician disclosure review.",
+            record.fact_id, prior_fact.version
         ),
         provider_request_id: None,
         meko_conversation_id: None,
         latency_ms: Some(1),
         input_tokens: None,
         output_tokens: None,
-    })
-    .await?;
+    };
+
+    let saved = db.save_proposal_with_audit(record, proposal_audit).await?;
 
     Ok(saved)
 }
@@ -606,11 +671,10 @@ pub async fn create_clinical_handoff_impl(
         .list_clinical_documents(patient_id, Role::Clinical)
         .await?;
 
-    let all_decisions = db.list_decisions(patient_id, Role::Clinical).await?;
     let pharmacy_decision = if let Some(req_id) = requested_pharmacy_decision_id {
-        let candidate = all_decisions
-            .iter()
-            .find(|d| d.decision_id == req_id)
+        let candidate = db
+            .get_decision_by_id(patient_id, req_id, Role::Clinical)
+            .await?
             .ok_or_else(|| {
                 GatewayError::Validation("Requested pharmacy decision receipt not found.".into())
             })?;
@@ -627,26 +691,26 @@ pub async fn create_clinical_handoff_impl(
                 "Requested pharmacy decision receipt is stale, wrong mode/order, or does not match the active verified fact version.".into(),
             ));
         }
-        candidate.clone()
+        candidate
     } else {
-        all_decisions
-            .iter()
-            .find(|d| {
-                d.role == "pharmacy"
-                    && d.status == "current"
-                    && d.mode == mode.as_str()
-                    && d.order_id.as_deref() == Some(order.order_id.as_str())
-                    && d.fact_id.as_deref() == Some(fact.fact_id.as_str())
-                    && d.fact_version == Some(fact.version)
-                    && d.fact_digest.as_deref() == Some(fact.approved_payload_sha256.as_str())
-                    && d.publication_id.as_deref() == Some(outbox.publication_id.as_str())
-            })
-            .cloned()
-            .ok_or_else(|| {
-                GatewayError::Validation(
-                    "No current Pharmacy decision matches the active verified shared fact version. Run a fresh Pharmacy check first.".into(),
-                )
-            })?
+        db.find_current_decision_for_fact(
+            patient_id,
+            Role::Clinical,
+            "pharmacy",
+            None,
+            mode,
+            &order.order_id,
+            &fact.fact_id,
+            fact.version,
+            &fact.approved_payload_sha256,
+            &outbox.publication_id,
+        )
+        .await?
+        .ok_or_else(|| {
+            GatewayError::Validation(
+                "No current Pharmacy decision matches the active verified shared fact version. Run a fresh Pharmacy check first.".into(),
+            )
+        })?
     };
 
     let citations = match override_citations {
@@ -715,8 +779,10 @@ pub async fn create_clinical_handoff_impl(
 
     let handoff_decision_id = Uuid::new_v4();
     let handoff_filename = format!(
-        "p101-clinical-handoff-v{}-{}.json",
-        fact.version, handoff_decision_id
+        "{}-clinical-handoff-v{}-{}.json",
+        patient_id.to_lowercase().replace('-', ""),
+        fact.version,
+        handoff_decision_id
     );
     let handoff_json = serde_json::json!({
         "kind": if fact.is_withdrawal { "revised_clinical_handoff" } else { "clinical_handoff_summary" },
@@ -797,13 +863,15 @@ pub async fn create_clinical_handoff_impl(
         )
         .await?;
 
-    let prior_outdated_handoff = all_decisions.iter().find(|d| {
-        d.role == "clinical"
-            && d.mode == mode.as_str()
-            && d.outcome == "handoff_prepared"
-            && d.status == "outdated"
-            && d.superseded_by_decision_id.is_none()
-    });
+    let prior_outdated_handoff = db
+        .find_unreplaced_outdated_decision(
+            patient_id,
+            Role::Clinical,
+            "clinical",
+            Some("handoff_prepared"),
+            mode,
+        )
+        .await?;
 
     let evidence_snapshot = serde_json::json!({
         "captured_at": Utc::now(),
@@ -864,6 +932,8 @@ pub async fn create_clinical_handoff_impl(
         dependency_kind: "indirect".to_string(),
     }];
 
+    let integrity = build_decision_integrity(&decision, &deps, approval.as_ref(), Some(bytes))?;
+
     let expected = ExpectedDecisionEvidence {
         mode,
         active_fact: Some((
@@ -877,39 +947,7 @@ pub async fn create_clinical_handoff_impl(
         supersedes_decision_id: prior_outdated_handoff.map(|d| d.decision_id),
     };
 
-    if let Err(err) = db
-        .insert_decision_checked(principal, &decision, &deps, &expected)
-        .await
-    {
-        let _ = db
-            .record_audit(AuditEventInsert {
-                run_id: Some(run_id),
-                session_id: Some(principal.session_id),
-                actor_principal_id: principal.principal_id.clone(),
-                actor_role: "clinical".to_string(),
-                agent_name: "clinical_reviewer_agent".to_string(),
-                action: "stale_draft_cancelled".to_string(),
-                patient_id: patient_id.to_string(),
-                pack_domain: Some("clinical".to_string()),
-                purpose: "medication_reconciliation_review".to_string(),
-                result: "cancelled_stale".to_string(),
-                evidence_refs_json: serde_json::json!({
-                    "fact_id": fact.fact_id,
-                    "fact_version": fact.version,
-                    "pharmacy_decision_id": pharmacy_decision.decision_id
-                }),
-                sanitized_summary: "Cancelled in-flight clinical handoff because underlying evidence changed before commit.".into(),
-                provider_request_id: None,
-                meko_conversation_id: Some(conv_id),
-                latency_ms: None,
-                input_tokens: None,
-                output_tokens: None,
-            })
-            .await;
-        return Err(GatewayError::from(err));
-    }
-
-    db.record_audit(AuditEventInsert {
+    let success_audit = AuditEventInsert {
         run_id: Some(run_id),
         session_id: Some(principal.session_id),
         actor_principal_id: principal.principal_id.clone(),
@@ -929,19 +967,60 @@ pub async fn create_clinical_handoff_impl(
             "fact_id": fact.fact_id,
             "fact_version": fact.version,
             "pharmacy_decision_id": pharmacy_decision.decision_id,
-            "artifact_sha256": decision.artifact_sha256
+            "artifact_sha256": decision.artifact_sha256,
+            "integrity_seal_sha256": integrity.seal_sha256
         }),
         sanitized_summary: format!(
             "Saved and read-back verified clinical handoff {} linked to Pharmacy decision {} and {} v{}.",
             decision.decision_id, pharmacy_decision.decision_id, fact.fact_id, fact.version
         ),
         provider_request_id: None,
-        meko_conversation_id: Some(conv_id),
+        meko_conversation_id: Some(conv_id.clone()),
         latency_ms: None,
         input_tokens: None,
         output_tokens: None,
-    })
-    .await?;
+    };
+
+    if let Err(err) = db
+        .insert_decision_checked(
+            principal,
+            &decision,
+            &integrity,
+            &deps,
+            &expected,
+            &success_audit,
+        )
+        .await
+    {
+        if matches!(err, chartlock_db::DbError::StaleSource { .. }) {
+            let _ = db
+                .record_audit(AuditEventInsert {
+                    run_id: Some(run_id),
+                    session_id: Some(principal.session_id),
+                    actor_principal_id: principal.principal_id.clone(),
+                    actor_role: "clinical".to_string(),
+                    agent_name: "clinical_reviewer_agent".to_string(),
+                    action: "stale_draft_cancelled".to_string(),
+                    patient_id: patient_id.to_string(),
+                    pack_domain: Some("clinical".to_string()),
+                    purpose: "medication_reconciliation_review".to_string(),
+                    result: "cancelled_stale".to_string(),
+                    evidence_refs_json: serde_json::json!({
+                        "fact_id": fact.fact_id,
+                        "fact_version": fact.version,
+                        "pharmacy_decision_id": pharmacy_decision.decision_id
+                    }),
+                    sanitized_summary: "Cancelled in-flight clinical handoff because underlying evidence changed before commit.".into(),
+                    provider_request_id: None,
+                    meko_conversation_id: Some(conv_id),
+                    latency_ms: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                })
+                .await;
+        }
+        return Err(GatewayError::from(err));
+    }
 
     Ok(decision)
 }
@@ -981,34 +1060,33 @@ pub async fn pharmacy_reconcile_impl(
             human_review_required: true,
             prescribing_or_clearance_issued: false,
         };
-        let _ = db
-            .record_audit(AuditEventInsert {
-                run_id: None,
-                session_id: Some(principal.session_id),
-                actor_principal_id: principal.principal_id.clone(),
-                actor_role: "pharmacy".to_string(),
-                agent_name: "pharmacy_reconciliation_agent".to_string(),
-                action: "reconcile_order".to_string(),
-                patient_id: patient_id.to_string(),
-                pack_domain: Some("shared_care".to_string()),
-                purpose: "order_verification".to_string(),
-                result: "verification_pending".to_string(),
-                evidence_refs_json: serde_json::json!({
-                    "pending_publication_id": pending_job.publication_id,
-                    "fact_id": pending_job.fact_id,
-                    "fact_version": pending_job.fact_version
-                }),
-                sanitized_summary: format!(
-                    "Blocked stale version for {} while withdrawal publication {} is pending verification.",
-                    order.order_id, pending_job.publication_id
-                ),
-                provider_request_id: None,
-                meko_conversation_id: None,
-                latency_ms: None,
-                input_tokens: None,
-                output_tokens: None,
-            })
-            .await;
+        db.record_audit(AuditEventInsert {
+            run_id: None,
+            session_id: Some(principal.session_id),
+            actor_principal_id: principal.principal_id.clone(),
+            actor_role: "pharmacy".to_string(),
+            agent_name: "pharmacy_reconciliation_agent".to_string(),
+            action: "reconcile_order".to_string(),
+            patient_id: patient_id.to_string(),
+            pack_domain: Some("shared_care".to_string()),
+            purpose: "order_verification".to_string(),
+            result: "verification_pending".to_string(),
+            evidence_refs_json: serde_json::json!({
+                "pending_publication_id": pending_job.publication_id,
+                "fact_id": pending_job.fact_id,
+                "fact_version": pending_job.fact_version
+            }),
+            sanitized_summary: format!(
+                "Blocked stale version for {} while withdrawal publication {} is pending verification.",
+                order.order_id, pending_job.publication_id
+            ),
+            provider_request_id: None,
+            meko_conversation_id: None,
+            latency_ms: None,
+            input_tokens: None,
+            output_tokens: None,
+        })
+        .await?;
         return Ok((eval, "update-pending".into()));
     }
 
@@ -1148,13 +1226,9 @@ pub async fn pharmacy_reconcile_impl(
         )
         .await?;
 
-    let existing_decisions = db.list_decisions(patient_id, Role::Pharmacy).await?;
-    let prior_outdated_pharmacy = existing_decisions.iter().find(|d| {
-        d.role == "pharmacy"
-            && d.mode == mode.as_str()
-            && d.status == "outdated"
-            && d.superseded_by_decision_id.is_none()
-    });
+    let prior_outdated_pharmacy = db
+        .find_unreplaced_outdated_decision(patient_id, Role::Pharmacy, "pharmacy", None, mode)
+        .await?;
 
     let pub_id = verified_fact.as_ref().map(|(_, _, p)| p.clone());
     let approval = match (&evaluation.fact_id, evaluation.fact_version) {
@@ -1228,6 +1302,8 @@ pub async fn pharmacy_reconcile_impl(
         _ => Vec::new(),
     };
 
+    let integrity = build_decision_integrity(&decision, &deps, approval.as_ref(), None)?;
+
     let expected = ExpectedDecisionEvidence {
         mode,
         active_fact: verified_fact
@@ -1238,38 +1314,7 @@ pub async fn pharmacy_reconcile_impl(
         supersedes_decision_id: prior_outdated_pharmacy.map(|d| d.decision_id),
     };
 
-    if let Err(err) = db
-        .insert_decision_checked(principal, &decision, &deps, &expected)
-        .await
-    {
-        let _ = db
-            .record_audit(AuditEventInsert {
-                run_id: Some(run_id),
-                session_id: Some(principal.session_id),
-                actor_principal_id: principal.principal_id.clone(),
-                actor_role: "pharmacy".to_string(),
-                agent_name: "pharmacy_reconciliation_agent".to_string(),
-                action: "stale_draft_cancelled".to_string(),
-                patient_id: patient_id.to_string(),
-                pack_domain: Some("shared_care".to_string()),
-                purpose: "order_verification".to_string(),
-                result: "cancelled_stale".to_string(),
-                evidence_refs_json: serde_json::json!({
-                    "fact_id": evaluation.fact_id,
-                    "fact_version": evaluation.fact_version
-                }),
-                sanitized_summary: "Cancelled in-flight Pharmacy evaluation because shared evidence changed before commit.".into(),
-                provider_request_id: None,
-                meko_conversation_id: Some(conv_id),
-                latency_ms: None,
-                input_tokens: None,
-                output_tokens: None,
-            })
-            .await;
-        return Err(GatewayError::from(err));
-    }
-
-    db.record_audit(AuditEventInsert {
+    let success_audit = AuditEventInsert {
         run_id: Some(run_id),
         session_id: Some(principal.session_id),
         actor_principal_id: principal.principal_id.clone(),
@@ -1284,7 +1329,8 @@ pub async fn pharmacy_reconcile_impl(
             "decision_id": decision.decision_id,
             "fact_id": evaluation.fact_id,
             "fact_version": evaluation.fact_version,
-            "opaque_receipt": evaluation.opaque_receipt
+            "opaque_receipt": evaluation.opaque_receipt,
+            "integrity_seal_sha256": integrity.seal_sha256
         }),
         sanitized_summary: format!(
             "Fresh pharmacy session evaluated {} -> {}.",
@@ -1295,68 +1341,274 @@ pub async fn pharmacy_reconcile_impl(
         latency_ms: None,
         input_tokens: None,
         output_tokens: None,
-    })
-    .await?;
+    };
+
+    if let Err(err) = db
+        .insert_decision_checked(
+            principal,
+            &decision,
+            &integrity,
+            &deps,
+            &expected,
+            &success_audit,
+        )
+        .await
+    {
+        if matches!(err, chartlock_db::DbError::StaleSource { .. }) {
+            let _ = db
+                .record_audit(AuditEventInsert {
+                    run_id: Some(run_id),
+                    session_id: Some(principal.session_id),
+                    actor_principal_id: principal.principal_id.clone(),
+                    actor_role: "pharmacy".to_string(),
+                    agent_name: "pharmacy_reconciliation_agent".to_string(),
+                    action: "stale_draft_cancelled".to_string(),
+                    patient_id: patient_id.to_string(),
+                    pack_domain: Some("shared_care".to_string()),
+                    purpose: "order_verification".to_string(),
+                    result: "cancelled_stale".to_string(),
+                    evidence_refs_json: serde_json::json!({
+                        "fact_id": evaluation.fact_id,
+                        "fact_version": evaluation.fact_version
+                    }),
+                    sanitized_summary: "Cancelled in-flight Pharmacy evaluation because shared evidence changed before commit.".into(),
+                    provider_request_id: None,
+                    meko_conversation_id: Some(conv_id),
+                    latency_ms: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                })
+                .await;
+        }
+        return Err(GatewayError::from(err));
+    }
 
     Ok((evaluation, conv_id))
 }
 
 /// Authorized historical replay (L10) reconstructed 100% from recorded DB evidence
 /// with ZERO live LLM inference and ZERO fresh Meko retrieval.
+/// Records the final authorization / verification / delivery outcome fail-closed.
 pub async fn replay_decision_impl(
     db: &DbRepo,
     principal: &AuthenticatedPrincipal,
     patient_id: &str,
     decision_id: Uuid,
 ) -> Result<HistoricalReplayView, GatewayError> {
-    let allowed = db
-        .verify_assignment(&principal.principal_id, principal.role, patient_id)
+    let deny_audit = |reason: &str| AuditEventInsert {
+        run_id: None,
+        session_id: Some(principal.session_id),
+        actor_principal_id: principal.principal_id.clone(),
+        actor_role: principal.role.as_str().to_string(),
+        agent_name: "gateway_policy".to_string(),
+        action: "replay_historical_decision".to_string(),
+        patient_id: patient_id.to_string(),
+        pack_domain: None,
+        purpose: "access_control".to_string(),
+        result: "denied".to_string(),
+        evidence_refs_json: serde_json::json!([]),
+        sanitized_summary: reason.to_string(),
+        provider_request_id: None,
+        meko_conversation_id: None,
+        latency_ms: Some(0),
+        input_tokens: None,
+        output_tokens: None,
+    };
+
+    // 1. Re-verify active session AND active patient/role assignment before touching any decision
+    let session_and_assignment_ok = db
+        .verify_active_session_and_assignment(principal, patient_id)
         .await?;
-    db.access_event(principal, patient_id, "replay_historical_decision", allowed)
+    if !session_and_assignment_ok {
+        db.record_audit(deny_audit(
+            "Denied historical decision replay request due to inactive session or assignment.",
+        ))
         .await?;
-    if !allowed {
         return Err(GatewayError::Forbidden("Access denied".into()));
     }
 
-    let decision = db
+    // 2. Role-scoped resource lookup under PostgreSQL RLS; log final denial if unauthorized or unknown
+    let Some(decision) = db
         .get_decision_by_id(patient_id, decision_id, principal.role)
         .await?
-        .ok_or_else(|| {
-            GatewayError::Forbidden("Decision not found or not authorized for this role.".into())
-        })?;
+    else {
+        db.record_audit(deny_audit("Denied historical decision replay request."))
+            .await?;
+        return Err(GatewayError::Forbidden("Access denied".into()));
+    };
 
     let dependencies = db.list_decision_dependencies(decision_id).await?;
     let approval = match (&decision.fact_id, decision.fact_version) {
         (Some(fid), Some(fv)) => db.get_approval_for_fact(patient_id, fid, fv).await?,
         _ => None,
     };
+    let integrity = db
+        .get_decision_integrity(patient_id, decision_id, principal.role)
+        .await?;
 
-    // Integrity verification: check stored fact digest against approval & fact record (and source docs for clinical role)
+    // 3. Comprehensive integrity verification over the immutable seal, displayed snapshot,
+    //    authoritative artifact/receipt bytes, rule/version, outcome, approval, dependencies, and source docs.
     let mut verified_integrity = true;
-    if let (Some(fid), Some(fv), Some(expected_digest)) = (
-        &decision.fact_id,
-        decision.fact_version,
-        &decision.fact_digest,
-    ) {
-        if let Some(ref app) = approval {
-            if app.approved_payload_sha256 != *expected_digest {
+
+    let Some(ref seal) = integrity else {
+        db.record_audit(AuditEventInsert {
+            run_id: decision.run_id,
+            session_id: Some(principal.session_id),
+            actor_principal_id: principal.principal_id.clone(),
+            actor_role: principal.role.as_str().to_string(),
+            agent_name: "gateway_policy".to_string(),
+            action: "replay_historical_decision".to_string(),
+            patient_id: patient_id.to_string(),
+            pack_domain: None,
+            purpose: "historical_replay".to_string(),
+            result: "verification_failed".to_string(),
+            evidence_refs_json: serde_json::json!({"decision_id": decision_id}),
+            sanitized_summary:
+                "Historical decision replay failed verification: missing immutable integrity seal."
+                    .to_string(),
+            provider_request_id: None,
+            meko_conversation_id: None,
+            latency_ms: Some(0),
+            input_tokens: None,
+            output_tokens: None,
+        })
+        .await?;
+        return Err(GatewayError::Validation(
+            "Historical record integrity verification failed: missing immutable integrity seal or insufficient provenance.".into(),
+        ));
+    };
+
+    let deps_sha256 = compute_dependencies_records_sha256(&dependencies)?;
+    if deps_sha256 != seal.dependencies_sha256 {
+        verified_integrity = false;
+    }
+
+    // Verify fact, digest, publication, and approval bindings (missing digest is never valid when fact_id is present)
+    if let Some(ref fid) = decision.fact_id {
+        match (
+            decision.fact_version,
+            decision.fact_digest.as_deref(),
+            decision.publication_id.as_deref(),
+            approval.as_ref(),
+        ) {
+            (Some(fv), Some(expected_digest), Some(pub_id), Some(app)) => {
+                if expected_digest.is_empty()
+                    || app.approved_payload_sha256 != expected_digest
+                    || app.publication_id != pub_id
+                {
+                    verified_integrity = false;
+                }
+                let expected_app_sha = compute_approval_sha256(app)?;
+                if seal.approval_id != Some(app.approval_id)
+                    || seal.approval_sha256.as_deref() != Some(expected_app_sha.as_str())
+                {
+                    verified_integrity = false;
+                }
+                if principal.role == Role::Clinical {
+                    match db.get_fact_version(patient_id, fid, fv, "clinical").await? {
+                        Some(fact_rec) => {
+                            if fact_rec.approved_payload_sha256 != expected_digest {
+                                verified_integrity = false;
+                            }
+                        }
+                        None => {
+                            verified_integrity = false;
+                        }
+                    }
+                }
+            }
+            _ => {
                 verified_integrity = false;
             }
-        } else {
-            verified_integrity = false;
         }
-        if principal.role == Role::Clinical {
-            match db.get_fact_version(patient_id, fid, fv, "clinical").await? {
-                Some(fact_rec) => {
-                    if fact_rec.approved_payload_sha256 != *expected_digest {
+    } else if decision.fact_version.is_some()
+        || decision.fact_digest.is_some()
+        || seal.approval_id.is_some()
+        || seal.approval_sha256.is_some()
+    {
+        verified_integrity = false;
+    }
+
+    // Recompute canonical seal over the exact stored decision fields, snapshot, receipt, dependencies, approval, and artifact bytes
+    let expected_seal = compute_decision_seal(
+        &decision,
+        &deps_sha256,
+        seal.approval_id,
+        seal.approval_sha256.as_deref(),
+        seal.artifact_canonical_bytes.as_deref(),
+    )?;
+    if expected_seal != seal.seal_sha256 {
+        verified_integrity = false;
+    }
+
+    // Role-specific cross-checks between authoritative bytes, receipt, and displayed snapshot
+    if decision.role == "clinical" && decision.outcome == "handoff_prepared" {
+        match (
+            decision.artifact_sha256.as_deref(),
+            seal.artifact_canonical_bytes.as_deref(),
+        ) {
+            (Some(art_sha), Some(art_bytes)) => {
+                if sha256_hex(art_bytes) != art_sha {
+                    verified_integrity = false;
+                }
+                match serde_json::from_slice::<serde_json::Value>(art_bytes) {
+                    Ok(art_json) => {
+                        if canonicalize_json(&art_json) != canonicalize_json(&decision.receipt_json)
+                            || decision.evidence_snapshot_json.get("note") != art_json.get("note")
+                            || decision.evidence_snapshot_json.get("citations")
+                                != art_json.get("citations")
+                            || decision
+                                .evidence_snapshot_json
+                                .get("artifact_sha256")
+                                .and_then(|v| v.as_str())
+                                != Some(art_sha)
+                        {
+                            verified_integrity = false;
+                        }
+                    }
+                    Err(_) => {
                         verified_integrity = false;
                     }
                 }
-                None => {
-                    verified_integrity = false;
-                }
+            }
+            _ => {
+                verified_integrity = false;
             }
         }
+    } else if decision.role == "pharmacy" {
+        if decision
+            .evidence_snapshot_json
+            .get("rule_id")
+            .and_then(|v| v.as_str())
+            != Some(decision.rule_id.as_str())
+            || decision
+                .evidence_snapshot_json
+                .get("rule_version")
+                .and_then(|v| v.as_str())
+                != Some(decision.rule_version.as_str())
+            || decision.evidence_snapshot_json.get("explanation")
+                != decision.receipt_json.get("explanation")
+            || decision
+                .evidence_snapshot_json
+                .get("fact_digest")
+                .and_then(|v| v.as_str())
+                != decision.fact_digest.as_deref()
+        {
+            verified_integrity = false;
+        }
+    } else if decision.role == "billing"
+        && (decision
+            .evidence_snapshot_json
+            .get("claim_id")
+            .and_then(|v| v.as_str())
+            != decision.order_id.as_deref()
+            || decision
+                .receipt_json
+                .get("claim_id")
+                .and_then(|v| v.as_str())
+                != decision.order_id.as_deref())
+    {
+        verified_integrity = false;
     }
 
     let mut source_documents = Vec::new();
@@ -1397,13 +1649,97 @@ pub async fn replay_decision_impl(
                 verified_integrity = false;
             }
         }
+
+        // For clinical handoffs, also verify every stored citation against clinical_documents
+        if decision.role == "clinical" && decision.outcome == "handoff_prepared" {
+            match serde_json::from_value::<Vec<HandoffCitation>>(
+                decision
+                    .receipt_json
+                    .get("citations")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            ) {
+                Ok(cits) if !cits.is_empty() => {
+                    for c in &cits {
+                        match db
+                            .get_clinical_document_version(patient_id, &c.document_id, c.version)
+                            .await?
+                        {
+                            Some(doc) => {
+                                if doc.content_sha256 != c.content_sha256
+                                    || sha256_hex(doc.content.as_bytes()) != c.content_sha256
+                                    || !doc.content.contains(&c.quote)
+                                {
+                                    verified_integrity = false;
+                                }
+                            }
+                            None => {
+                                verified_integrity = false;
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    verified_integrity = false;
+                }
+            }
+        }
     }
 
     if !verified_integrity {
+        db.record_audit(AuditEventInsert {
+            run_id: decision.run_id,
+            session_id: Some(principal.session_id),
+            actor_principal_id: principal.principal_id.clone(),
+            actor_role: principal.role.as_str().to_string(),
+            agent_name: "gateway_policy".to_string(),
+            action: "replay_historical_decision".to_string(),
+            patient_id: patient_id.to_string(),
+            pack_domain: None,
+            purpose: "historical_replay".to_string(),
+            result: "verification_failed".to_string(),
+            evidence_refs_json: serde_json::json!({"decision_id": decision_id}),
+            sanitized_summary: "Historical decision replay failed integrity verification."
+                .to_string(),
+            provider_request_id: None,
+            meko_conversation_id: None,
+            latency_ms: Some(0),
+            input_tokens: None,
+            output_tokens: None,
+        })
+        .await?;
         return Err(GatewayError::Validation(
             "Historical record integrity verification failed: stored evidence hash mismatch or missing provenance.".into(),
         ));
     }
+
+    // 4. Record successful authorized delivery audit event fail-closed BEFORE returning replay view
+    db.record_audit(AuditEventInsert {
+        run_id: decision.run_id,
+        session_id: Some(principal.session_id),
+        actor_principal_id: principal.principal_id.clone(),
+        actor_role: principal.role.as_str().to_string(),
+        agent_name: "gateway_policy".to_string(),
+        action: "replay_historical_decision".to_string(),
+        patient_id: patient_id.to_string(),
+        pack_domain: None,
+        purpose: "historical_replay".to_string(),
+        result: "allowed".to_string(),
+        evidence_refs_json: serde_json::json!({
+            "decision_id": decision.decision_id,
+            "integrity_seal_sha256": seal.seal_sha256
+        }),
+        sanitized_summary: format!(
+            "Delivered integrity-verified historical replay for decision {}.",
+            decision.decision_id
+        ),
+        provider_request_id: None,
+        meko_conversation_id: None,
+        latency_ms: Some(0),
+        input_tokens: None,
+        output_tokens: None,
+    })
+    .await?;
 
     // Ensure non-clinical roles never receive clinical document citations or notes
     let mut snapshot = decision.evidence_snapshot_json.clone();

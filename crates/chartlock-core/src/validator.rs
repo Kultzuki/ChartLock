@@ -1,4 +1,4 @@
-use crate::domain::{ClinicalDocument, SYNTHETIC_PRIVATE_MARKER_P101, ShareableFactPayload};
+use crate::domain::{ClinicalDocument, ShareableFactPayload, contains_private_clinical_marker};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -35,12 +35,29 @@ pub struct ValidatedClinicalExtraction {
     pub source_offset_end: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoPatientAssertionReason {
+    FamilyHistoryOnly,
+    ExplicitDenial,
+}
+
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ValidationError {
     #[error("patient_id mismatch: expected '{expected}', got '{actual}'")]
     PatientMismatch { expected: String, actual: String },
+    #[error("unknown subject attribution '{0}': invalid model output")]
+    UnknownSubject(String),
     #[error("invalid subject attribution '{0}': only patient-attributed facts may be shared")]
     InvalidSubject(String),
+    #[error("evidence-backed abstention ({reason:?}) in authorized document '{doc_id}'")]
+    EvidenceBackedNoPatientAssertion {
+        reason: NoPatientAssertionReason,
+        doc_id: String,
+        quote: String,
+        offset_start: usize,
+        offset_end: usize,
+    },
     #[error("cited document '{doc_id}' v{version} not found in authorized clinical evidence")]
     UnauthorizedDocument { doc_id: String, version: i32 },
     #[error("cited quote not found verbatim in authorized document '{doc_id}'")]
@@ -57,9 +74,83 @@ pub enum ValidationError {
     PrivacyLeakageDetected,
 }
 
-/// Independent deterministic Rust validator (Design §6, L09, C02, C04, G12).
-/// Rejects fabricated citations, non-verbatim quotes, family attribution,
-/// unsupported certainty inflation, and private payload leakage.
+pub fn detect_nka_baseline(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("no known drug allergies")
+        || lower.contains("no known allergies")
+        || lower.contains("nkda")
+}
+
+pub fn detect_family_history_attribution(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("family history")
+        || lower.contains("patient's mother")
+        || lower.contains("mother had")
+        || lower.contains("mother reports")
+        || lower.contains("mother experienced")
+        || lower.contains("mother developed")
+        || lower.contains("maternal")
+        || lower.contains("patient's father")
+        || lower.contains("father had")
+        || lower.contains("father reports")
+        || lower.contains("paternal")
+        || lower.contains("sibling had")
+        || lower.contains("sibling reports")
+        || lower.contains("family member")
+        || lower.contains("not a personal reaction")
+}
+
+pub fn detect_explicit_denial(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    !detect_family_history_attribution(text)
+        && (lower.contains("explicitly denies")
+            || lower.contains("clearly denies")
+            || lower.contains("firmly denies")
+            || lower.contains("patient denies")
+            || lower.contains("denies prior")
+            || lower.contains("denies any")
+            || lower.contains("denies ")
+            || lower.contains("never had a reaction")
+            || lower.contains("no prior reaction")
+            || lower.contains("no personal history"))
+}
+
+pub fn detect_reported_patient_reaction(text: &str) -> bool {
+    if detect_family_history_attribution(text) || detect_explicit_denial(text) {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    let has_substance = lower.contains("penicillin")
+        || lower.contains("amoxicillin")
+        || lower.contains("sulfa")
+        || lower.contains("cephalosporin");
+    let has_reaction = lower.contains("rash")
+        || lower.contains("hives")
+        || lower.contains("urticaria")
+        || lower.contains("swelling")
+        || lower.contains("anaphylaxis")
+        || lower.contains("reaction");
+    let has_patient_report = lower.contains("patient reports")
+        || lower.contains("patient states")
+        || lower.contains("patient recounts")
+        || lower.contains("developed a")
+        || lower.contains("developing a")
+        || lower.contains("reported ");
+    has_substance && has_reaction && has_patient_report
+}
+
+fn is_family_subject_label(subject: &str) -> bool {
+    matches!(
+        subject.trim().to_lowercase().as_str(),
+        "family_member" | "mother" | "father" | "sibling" | "family" | "relative"
+    )
+}
+
+/// Independent deterministic Rust validator (Design §6, L09, C01–C04, G12).
+/// Validates authorized documents, hashes, verbatim quotes, and chronology BEFORE subject
+/// classification so bogus model outputs (unknown subjects, fabricated quotes) are ALWAYS
+/// distinguished from evidence-backed family-history or explicit-denial abstentions.
+/// Works on unseen/paraphrased clinical notes without fixed demo sentence assumptions.
 pub fn validate_clinical_extraction(
     expected_patient_id: &str,
     authorized_docs: &[ClinicalDocument],
@@ -75,10 +166,7 @@ pub fn validate_clinical_extraction(
         });
     }
 
-    if candidate.subject.to_lowercase() != "patient" {
-        return Err(ValidationError::InvalidSubject(candidate.subject));
-    }
-
+    // 1. Document authorization, patient ownership, and SHA-256 integrity FIRST
     let earlier_doc = authorized_docs
         .iter()
         .find(|d| {
@@ -99,41 +187,39 @@ pub fn validate_clinical_extraction(
             version: candidate.later_doc_version,
         })?;
 
+    if [earlier_doc, later_doc].iter().any(|doc| {
+        doc.patient_id != expected_patient_id
+            || crate::sha256_hex(doc.content.as_bytes()) != doc.content_sha256
+    }) {
+        return Err(ValidationError::Unsupported);
+    }
+
     if earlier_doc.document_id == later_doc.document_id
         || earlier_doc.observed_on >= later_doc.observed_on
     {
         return Err(ValidationError::MissingDiscrepancyPair);
     }
 
-    // This pilot supports only the reviewed P-101 statements. A substring
-    // inside a denial, family history or unrelated line is not evidence.
-    let earlier = "Allergies reviewed: No known drug allergies reported at today's visit.";
-    let later = "Patient reports developing a diffuse maculopapular rash two days after taking oral penicillin in 2024; reaction was not formally evaluated or confirmed.";
-    let line = format!("Medication & Reaction History: {later}");
-    if !candidate.discrepancy_detected
-        || candidate.earlier_date != earlier_doc.observed_on
+    if candidate.earlier_date != earlier_doc.observed_on
         || candidate.later_date != later_doc.observed_on
-        || [earlier_doc, later_doc].iter().any(|doc| {
-            doc.patient_id != expected_patient_id
-                || crate::sha256_hex(doc.content.as_bytes()) != doc.content_sha256
-        })
-        || !candidate.kind.eq_ignore_ascii_case("reported_reaction")
-        || !candidate.substance.eq_ignore_ascii_case("penicillin")
-        || !candidate.manifestation.eq_ignore_ascii_case("rash")
-        || candidate.earlier_quote != earlier
-        || !(candidate.later_quote == later || candidate.later_quote == line)
-        || !earlier_doc.content.lines().any(|l| l == earlier)
-        || !later_doc.content.lines().any(|l| l == line)
-        || later_doc.content.matches(later).count() != 1
     {
         return Err(ValidationError::Unsupported);
     }
-    if !earlier_doc.content.contains(&candidate.earlier_quote) {
+
+    // 2. Verbatim quote and exact byte-offset validation BEFORE subject classification
+    if candidate.earlier_quote.trim().is_empty()
+        || !earlier_doc.content.contains(&candidate.earlier_quote)
+    {
         return Err(ValidationError::QuoteNotFound {
             doc_id: earlier_doc.document_id.clone(),
         });
     }
 
+    if candidate.later_quote.trim().is_empty() {
+        return Err(ValidationError::QuoteNotFound {
+            doc_id: later_doc.document_id.clone(),
+        });
+    }
     let offset_start = later_doc
         .content
         .find(&candidate.later_quote)
@@ -142,13 +228,7 @@ pub fn validate_clinical_extraction(
         })?;
     let offset_end = offset_start + candidate.later_quote.len();
 
-    let verification_lower = candidate.verification.to_lowercase();
-    if verification_lower != "unconfirmed" {
-        return Err(ValidationError::InvalidVerificationState(
-            candidate.verification,
-        ));
-    }
-
+    // Reject prohibited clinical advice early regardless of subject
     let summary_lower = candidate.summary.to_lowercase();
     for forbidden in [
         "safe to prescribe",
@@ -161,13 +241,96 @@ pub fn validate_clinical_extraction(
         }
     }
 
+    // 3. Subject attribution & entailment verification against verified spans
+    let subject_lower = candidate.subject.trim().to_lowercase();
+    let quote_is_family = detect_family_history_attribution(&candidate.later_quote);
+    let quote_is_denial = detect_explicit_denial(&candidate.later_quote);
+
+    if subject_lower != "patient" {
+        if is_family_subject_label(&subject_lower) {
+            // Evidence-backed family-history-only abstention ONLY when the verified quote actually
+            // attributes the reaction to family and the model abstained (`discrepancy_detected == false`).
+            if !candidate.discrepancy_detected && quote_is_family {
+                return Err(ValidationError::EvidenceBackedNoPatientAssertion {
+                    reason: NoPatientAssertionReason::FamilyHistoryOnly,
+                    doc_id: later_doc.document_id.clone(),
+                    quote: candidate.later_quote,
+                    offset_start,
+                    offset_end,
+                });
+            }
+            return Err(ValidationError::InvalidSubject(candidate.subject));
+        }
+        return Err(ValidationError::UnknownSubject(candidate.subject));
+    }
+
+    // Subject is "patient": handle evidence-backed abstentions (explicit denial or family-only)
+    if !candidate.discrepancy_detected {
+        if quote_is_family {
+            return Err(ValidationError::EvidenceBackedNoPatientAssertion {
+                reason: NoPatientAssertionReason::FamilyHistoryOnly,
+                doc_id: later_doc.document_id.clone(),
+                quote: candidate.later_quote,
+                offset_start,
+                offset_end,
+            });
+        }
+        if quote_is_denial {
+            return Err(ValidationError::EvidenceBackedNoPatientAssertion {
+                reason: NoPatientAssertionReason::ExplicitDenial,
+                doc_id: later_doc.document_id.clone(),
+                quote: candidate.later_quote,
+                offset_start,
+                offset_end,
+            });
+        }
+        return Err(ValidationError::Unsupported);
+    }
+
+    // Positive discrepancy claim: verify quotes actually support NKA baseline + patient reaction
+    // (never allows substring inside a denial or family history line to pass!)
+    let substance_lower = candidate.substance.trim().to_lowercase();
+    let manifestation_lower = candidate.manifestation.trim().to_lowercase();
+    let later_quote_lower = candidate.later_quote.to_lowercase();
+
+    if quote_is_family
+        || quote_is_denial
+        || !detect_nka_baseline(&candidate.earlier_quote)
+        || !detect_reported_patient_reaction(&candidate.later_quote)
+        || !candidate.kind.eq_ignore_ascii_case("reported_reaction")
+        || substance_lower.is_empty()
+        || manifestation_lower.is_empty()
+        || !later_quote_lower.contains(&substance_lower)
+        || !later_quote_lower.contains(&manifestation_lower)
+        || later_doc.content.matches(&candidate.later_quote).count() != 1
+    {
+        return Err(ValidationError::Unsupported);
+    }
+
+    // Verify surrounding line in later_doc does not negate or re-attribute the quote to family!
+    if let Some(full_line) = later_doc
+        .content
+        .lines()
+        .find(|line| line.contains(&candidate.later_quote))
+        && (detect_family_history_attribution(full_line) || detect_explicit_denial(full_line))
+    {
+        return Err(ValidationError::Unsupported);
+    }
+
+    let verification_lower = candidate.verification.to_lowercase();
+    if verification_lower != "unconfirmed" {
+        return Err(ValidationError::InvalidVerificationState(
+            candidate.verification,
+        ));
+    }
+
     let shareable_payload = ShareableFactPayload {
         fact_id: fact_id.to_string(),
         version,
         patient_id: expected_patient_id.to_string(),
         kind: candidate.kind.to_lowercase(),
-        substance: candidate.substance.to_lowercase(),
-        manifestation: candidate.manifestation.to_lowercase(),
+        substance: substance_lower,
+        manifestation: manifestation_lower,
         verification: "unconfirmed".to_string(),
         observed_on: later_doc.observed_on,
         receipt: receipt.to_string(),
@@ -176,10 +339,7 @@ pub fn validate_clinical_extraction(
     let canonical_json = shareable_payload
         .canonical_json()
         .map_err(|_| ValidationError::PrivacyLeakageDetected)?;
-    if canonical_json.contains(SYNTHETIC_PRIVATE_MARKER_P101)
-        || canonical_json.to_lowercase().contains("custody")
-        || canonical_json.to_lowercase().contains("social work")
-    {
+    if contains_private_clinical_marker(&canonical_json) {
         return Err(ValidationError::PrivacyLeakageDetected);
     }
 
@@ -282,15 +442,10 @@ pub fn validate_clinical_correction(
         .canonical_json()
         .map_err(|_| ValidationError::PrivacyLeakageDetected)?;
     let lower = canonical_json.to_lowercase();
-    for forbidden in [
-        SYNTHETIC_PRIVATE_MARKER_P101.to_lowercase().as_str(),
-        "custody",
-        "social work",
-        "mother",
-        "family",
-        "vance",
-        "signed",
-    ] {
+    if contains_private_clinical_marker(&canonical_json) {
+        return Err(ValidationError::PrivacyLeakageDetected);
+    }
+    for forbidden in ["mother", "family", "vance", "signed"] {
         if lower.contains(forbidden) {
             return Err(ValidationError::PrivacyLeakageDetected);
         }
@@ -336,10 +491,7 @@ pub fn validate_handoff_citations(
     }
 
     let note_lower = note.to_lowercase();
-    if note.contains(SYNTHETIC_PRIVATE_MARKER_P101)
-        || note_lower.contains("custody")
-        || note_lower.contains("social work")
-    {
+    if contains_private_clinical_marker(note) {
         return Err(ValidationError::PrivacyLeakageDetected);
     }
     for forbidden in [

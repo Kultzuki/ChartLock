@@ -16,3 +16,9 @@ web/test-results/
 # Local runtime state and logs
 .local-state/
 *.log
+
+# Local-only prompts, phase notes, and planning docs (kept locally, excluded from GitHub)
+/*.md
+!/AGENTS.md
+!/README.md
+!/DESIGN.md

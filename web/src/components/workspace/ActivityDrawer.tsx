@@ -10,6 +10,7 @@ interface ActivityDrawerProps {
   events: AuditEventView[];
   role: Role;
   mode: RuntimeMode;
+  patientName?: string;
   onClose: () => void;
 }
 
@@ -25,6 +26,7 @@ export function ActivityDrawer({
   events,
   role,
   mode,
+  patientName,
   onClose,
 }: ActivityDrawerProps) {
   const closeBtnRef = useRef<HTMLButtonElement>(null);
@@ -70,8 +72,8 @@ export function ActivityDrawer({
               Activity history
             </h2>
             <p className="mt-0.5 text-[13px] text-[#6E7D75]">
-              A plain-language log of what happened on Priya’s case. You only see actions that{" "}
-              {formatRoleLabel(role)} staff are allowed to view.
+              A plain-language log of what happened on {patientName ?? "this patient"}’s case. You
+              only see actions that {formatRoleLabel(role)} staff are allowed to view.
             </p>
           </div>
           <button

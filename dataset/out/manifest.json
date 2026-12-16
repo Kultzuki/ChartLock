@@ -1,0 +1,129 @@
+{
+  "adaption_labs": {
+    "create_and_adapt_recipe_preview": {
+      "dataset_name": "chartlock-phase4-pilot",
+      "deduplicate": false,
+      "pilot_row_count": 8,
+      "prompt_rephrase": true
+    },
+    "credits_spent": 0,
+    "enabled": false,
+    "estimate": {
+      "ceiling_credits": 1000,
+      "estimated_credits": 32,
+      "live_calls_executed": 0,
+      "mode": "dry_run_estimate_only",
+      "pilot_rows": 8,
+      "within_ceiling": true
+    },
+    "invent_recipe_preview": {
+      "constraints": [
+        "100% synthetic data only; zero real patient identifiers",
+        "Do not emit truth labels or clinical prescribing rules"
+      ],
+      "dataset_role": "free_form_templates_pilot",
+      "endpoint": "adaption.datasets.invent",
+      "row_count": 4,
+      "schema": {
+        "note_section": "string",
+        "synthetic_administrative_prompt": "string",
+        "template_id": "string"
+      },
+      "seed": 20261215
+    },
+    "mode": "offline_deterministic_fallback"
+  },
+  "as_of": "2026-10-15T12:00:00Z",
+  "base_bundle_sha256": {
+    "SYN-BASE-001": "1b7136ed0176ff5f3d5ca50de5eaa0c57b58cb7d1d57b73ad3cea18b8902db9c",
+    "SYN-BASE-002": "c693f0fdb3afbd27a94cb3fc3c131b2276b3b80b1455ac87027ad9530da7cb8f",
+    "SYN-BASE-003": "b92e1e10a78db8b13273487c39940383828a33648ca3f525649b0dda3d8ccc74",
+    "SYN-BASE-004": "0b99f83c4888719d27289dfc585d846f42f382e2f5dd54ebb50a575e0687a8d2",
+    "SYN-BASE-005": "60ab88fe3b0285ec0cdb3694055d569070b802a6c7c4970c3379dff30b693488",
+    "SYN-BASE-006": "a5ee1686b8add18f5fb13bbb43a125eec3702082a9c76148f07bb8e2fa391c10",
+    "SYN-BASE-007": "c7fcd79bc1b266cfa996ce2e076e8ce0c9ec093e532d4608d574594b16e65883",
+    "SYN-BASE-008": "720c950e2bb26b24cda98fa2e5a0db202f4fa5fa06d9d0f2a3220a9baa647c07",
+    "SYN-BASE-009": "0549362680103093d73c00e3702729291dd7193f21eb9e44eb7809b334335b44",
+    "SYN-BASE-010": "cee9200eb99ada7ba9b9aefcb1af0438a1daf68f47de218ec02217c0fd798a86",
+    "SYN-BASE-011": "f26e2194840b62f8721a61848e2dd22a50c4b77e5b82a93f5f18a4a4676d6648",
+    "SYN-BASE-012": "244731dc3d97536bae5935d5246bad203050dbc7d948226b6da40761a92f8079",
+    "SYN-BASE-013": "fd50a586cf67ed747af20b2d897d9ba9bed591b3dda64b09a2691be5bef86ae4",
+    "SYN-BASE-014": "0fbae8c8e1914300e9e2472b526b9fc9bcfb97918cf2ba9b40387a485181ebc2",
+    "SYN-BASE-015": "63ab4e8da9dca70e5f704879ccdfb5415e38c22af596c9cf69a8445b6d9fa065",
+    "SYN-BASE-016": "1c6cd30d19a512ffdb028452e8b9ae7640fc563a1a645064f9ccc1df83d8f2da"
+  },
+  "counts": {
+    "accepted_dev": 22,
+    "accepted_held_out": 22,
+    "accepted_total": 44,
+    "excluded": 0,
+    "quarantined": 1
+  },
+  "demo_freshness_window_days": 180,
+  "hygiene_checks": {
+    "base_contradictions_excluded": 0,
+    "base_patient_overlap": 0,
+    "label_leakage_findings": 0,
+    "protected_demo_overlap": 0
+  },
+  "overlay_version": "overlay-v1.0",
+  "pipeline_version": "1.0.0",
+  "source_provenance": "hand_authored_fhir_r4_sample",
+  "split_policy": "disjoint_by_base_patient_and_scenario_family_before_paraphrasing",
+  "split_sha256": {
+    "dev_inputs_sha256": "42c76b859166de069e62296087fe5436e4140f50e893fedbf459632c538043e4",
+    "dev_labels_sha256": "67ad17da7cc83fe7a79042d96780eaf17a73b06b95a56ca5ad8c8677ab771fe1",
+    "held_out_inputs_sha256": "32b809ca7d0116ac153d79fcb2295c6ed573334890770caaafe37ec7a53f866b",
+    "held_out_labels_sha256": "01c30a199edddd46257a4ffb27af4ef1d64b3bf655b9a0ab477fbefbc1a95874"
+  },
+  "splits": {
+    "dev": {
+      "accepted_cases": 22,
+      "base_patients": [
+        "SYN-BASE-001",
+        "SYN-BASE-002",
+        "SYN-BASE-003",
+        "SYN-BASE-004",
+        "SYN-BASE-005",
+        "SYN-BASE-006",
+        "SYN-BASE-007",
+        "SYN-BASE-008"
+      ],
+      "inputs_path": "dataset/out/splits/dev_inputs.jsonl",
+      "labels_path": "dataset/out/labels/dev_labels.jsonl"
+    },
+    "held_out": {
+      "accepted_cases": 22,
+      "base_patients": [
+        "SYN-BASE-009",
+        "SYN-BASE-010",
+        "SYN-BASE-011",
+        "SYN-BASE-012",
+        "SYN-BASE-013",
+        "SYN-BASE-014",
+        "SYN-BASE-015",
+        "SYN-BASE-016"
+      ],
+      "inputs_path": "dataset/out/splits/held_out_inputs.jsonl",
+      "labels_path": "dataset/out/labels/held_out_labels.jsonl",
+      "sealed_for_phase": 5
+    }
+  },
+  "synthea_cli_integration": "pending_local_jar",
+  "synthea_pinned_config": {
+    "clinician_seed": 20261216,
+    "exporter": {
+      "ccda_export": false,
+      "csv_export": false,
+      "fhir_export": true,
+      "fhir_version": "R4",
+      "hospital_fhir_export": false,
+      "practitioner_fhir_export": false
+    },
+    "note": "Pass --synthea-jar /path/to/synthea-with-dependencies.jar to run the pinned Synthea CLI locally; without a local JAR the pipeline emits accurately labeled hand-authored synthetic FHIR R4 base bundles.",
+    "pinned_release": "v3.2.0",
+    "population": 16,
+    "reference_date": "2026-10-15",
+    "seed": 20261215
+  }
+}

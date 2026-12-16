@@ -3,24 +3,39 @@
 import { useEffect, useRef, useState } from "react";
 import {
   FileText,
+  GitBranch,
   History,
   Info,
+  LayoutGrid,
   MoreHorizontal,
   Pill,
   Receipt,
   RotateCcw,
   ShieldCheck,
+  UserCheck,
+  Users,
   X,
 } from "lucide-react";
-import type { AuthenticatedPrincipal, HealthStatus, Role } from "@/lib/types";
+import type {
+  ActiveScreen,
+  AuthenticatedPrincipal,
+  HealthStatus,
+  PatientProfile,
+  Role,
+} from "@/lib/types";
 import { formatRoleLabel } from "@/lib/format";
 
 interface ChartHeaderProps {
   principal: AuthenticatedPrincipal | null;
   health: HealthStatus | null;
+  activeScreen: ActiveScreen;
+  patients: PatientProfile[];
+  selectedPatientId: string;
   activityCount: number;
   switchingRole: boolean;
   resetting: boolean;
+  onSelectScreen: (screen: ActiveScreen) => void;
+  onSelectPatient: (patientId: string) => void;
   onSwitchSession: (username: string) => void;
   onOpenActivity: () => void;
   onResetFixture: () => void;
@@ -40,14 +55,22 @@ const DEMO_SESSIONS: {
 export function ChartHeader({
   principal,
   health,
+  activeScreen,
+  patients,
+  selectedPatientId,
   activityCount,
   switchingRole,
   resetting,
+  onSelectScreen,
+  onSelectPatient,
   onSwitchSession,
   onOpenActivity,
   onResetFixture,
 }: ChartHeaderProps) {
   const mode = health?.mode ?? "fixture";
+  const selectedPatient =
+    patients.find((p) => p.patient_id === selectedPatientId) ?? patients[0] ?? null;
+  const selectedPatientLabel = selectedPatient?.full_name ?? selectedPatientId;
   const [menuOpen, setMenuOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
@@ -95,30 +118,30 @@ export function ChartHeader({
   return (
     <>
       <header className="relative z-40 border-b border-[#E3E5DF] bg-white/95 backdrop-blur-xs lg:sticky lg:top-0">
-        <div className="mx-auto flex max-w-[1080px] flex-col gap-2.5 px-4 py-2.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:gap-6 lg:px-8">
+        <div className="mx-auto flex max-w-[1080px] flex-col gap-2.5 px-4 py-2.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:gap-3 lg:px-8 xl:gap-6">
           {/* Row 1 on mobile/tablet: Brand + Utility actions */}
-          <div className="flex items-center justify-between gap-3 lg:justify-start">
-            <div className="flex min-w-0 items-center gap-3.5">
-              <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center justify-between gap-3 lg:justify-start">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex shrink-0 items-center gap-2">
                 <span
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#34594D] text-white"
                   aria-hidden="true"
                 >
                   <ShieldCheck className="h-4 w-4" strokeWidth={1.85} />
                 </span>
-                <span className="text-[15px] font-semibold tracking-[-0.015em] text-[#28352F]">
+                <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-[#28352F]">
                   ChartLock
                 </span>
               </div>
 
               {principal && (
                 <>
-                  <span className="hidden h-4 w-px bg-[#E3E5DF] sm:inline-block" aria-hidden="true" />
+                  <span className="hidden h-4 w-px shrink-0 bg-[#E3E5DF] sm:inline-block" aria-hidden="true" />
                   <div className="hidden min-w-0 items-center gap-2 sm:flex">
-                    <span className="truncate text-[13px] font-medium text-[#53625A]">
+                    <span className="max-w-[155px] truncate text-[13px] font-medium text-[#53625A] xl:max-w-[230px]">
                       {principal.display_name}
                     </span>
-                    <span className="rounded-md bg-[#F1F2EC] px-2 py-0.5 text-[11px] font-medium text-[#53625A]">
+                    <span className="shrink-0 whitespace-nowrap rounded-md bg-[#F1F2EC] px-2 py-0.5 text-[11px] font-medium text-[#53625A]">
                       {formatRoleLabel(principal.role)}
                     </span>
                   </div>
@@ -156,10 +179,10 @@ export function ChartHeader({
           </div>
 
           {/* Right Controls on Desktop / Row 2 Role Switcher on Mobile */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             {mode === "fixture" && (
-              <div className="flex w-full items-center gap-2.5 lg:w-auto">
-                <span className="hidden text-[12px] font-medium text-[#6E7D75] md:inline">
+              <div className="flex w-full items-center gap-2 lg:w-auto">
+                <span className="hidden shrink-0 whitespace-nowrap text-[12px] font-medium text-[#6E7D75] xl:inline">
                   View demo as
                 </span>
                 <nav
@@ -176,7 +199,7 @@ export function ChartHeader({
                         disabled={switchingRole}
                         onClick={() => onSwitchSession(s.username)}
                         aria-pressed={active}
-                        className={`inline-flex min-h-[34px] items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-150 sm:px-3 sm:text-[13px] ${
+                        className={`inline-flex min-h-[34px] shrink-0 whitespace-nowrap items-center justify-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12px] font-medium transition-colors duration-150 sm:px-3 sm:text-[13px] ${
                           active
                             ? "bg-white text-[#28352F] shadow-[0_1px_2px_rgba(40,53,47,0.08)] ring-1 ring-[#DCE0D8]"
                             : "text-[#63726A] hover:text-[#28352F]"
@@ -198,7 +221,7 @@ export function ChartHeader({
             <button
               type="button"
               onClick={onOpenActivity}
-              className="hidden min-h-[36px] items-center gap-1.5 rounded-[10px] border border-[#E3E5DF] bg-white px-3 py-1.5 text-[13px] font-medium text-[#28352F] transition-colors duration-150 hover:bg-[#F7F7F2] lg:inline-flex"
+              className="hidden min-h-[36px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[10px] border border-[#E3E5DF] bg-white px-3 py-1.5 text-[13px] font-medium text-[#28352F] transition-colors duration-150 hover:bg-[#F7F7F2] lg:inline-flex"
             >
               <History className="h-3.5 w-3.5 shrink-0 text-[#53625A]" strokeWidth={1.75} />
               <span>Activity</span>
@@ -256,6 +279,28 @@ export function ChartHeader({
                     Demo details &amp; policy
                   </button>
 
+                  {mode === "fixture" && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={switchingRole}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onSwitchSession(
+                          principal?.username === "clinician_p101_only"
+                            ? "clinician_1"
+                            : "clinician_p101_only"
+                        );
+                      }}
+                      className="flex min-h-[38px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-[#28352F] transition-colors hover:bg-[#F7F7F2] disabled:opacity-50"
+                    >
+                      <UserCheck className="h-4 w-4 text-[#34594D]" strokeWidth={1.75} />
+                      {principal?.username === "clinician_p101_only"
+                        ? "Switch to Dr. Meera Nair (P-101 & P-102)"
+                        : "Test P-101-only doctor (G09)"}
+                    </button>
+                  )}
+
                   {canReset && (
                     <button
                       type="button"
@@ -274,6 +319,83 @@ export function ChartHeader({
                 </div>
               )}
             </div>
+          </div>
+        </div>
+
+        {/* Cohesive 3-Screen Navigation + Authorized Patient Switcher */}
+        <div className="border-t border-[#EFEFE9] bg-[#F7F7F2]/90">
+          <div className="mx-auto flex max-w-[1080px] flex-col gap-2 px-4 py-2 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
+            <nav
+              aria-label="Primary sections"
+              className="flex flex-wrap items-center gap-1"
+            >
+              {(
+                [
+                  { id: "workspace", label: "Care workspace", icon: LayoutGrid },
+                  { id: "comparison", label: "Access comparison", icon: Users },
+                  { id: "timeline", label: "Decision timeline", icon: GitBranch },
+                ] as const
+              ).map((tab) => {
+                const TabIcon = tab.icon;
+                const active = activeScreen === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    disabled={switchingRole}
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => onSelectScreen(tab.id)}
+                    className={`inline-flex min-h-[36px] shrink-0 whitespace-nowrap items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-semibold transition-colors sm:px-3 sm:text-[13px] ${
+                      active
+                        ? "bg-white text-[#34594D] shadow-[0_1px_2px_rgba(40,53,47,0.06)] ring-1 ring-[#CDDDCF]"
+                        : "text-[#53625A] hover:bg-white/70 hover:text-[#28352F]"
+                    } disabled:opacity-60`}
+                  >
+                    <TabIcon className="hidden h-3.5 w-3.5 shrink-0 sm:inline" strokeWidth={1.85} />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {patients.length > 0 && (
+              <nav
+                aria-label="Select synthetic patient"
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                <span className="hidden text-[12px] font-medium text-[#6E7D75] lg:inline">
+                  Patient
+                </span>
+                {patients.map((p) => {
+                  const active = p.patient_id === selectedPatientId;
+                  return (
+                    <button
+                      key={p.patient_id}
+                      type="button"
+                      disabled={switchingRole}
+                      aria-pressed={active}
+                      onClick={() => onSelectPatient(p.patient_id)}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-[9px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                        active
+                          ? "bg-[#34594D] text-white shadow-[0_1px_2px_rgba(40,53,47,0.12)]"
+                          : "border border-[#E3E5DF] bg-white text-[#28352F] hover:border-[#34594D] hover:text-[#34594D]"
+                      } disabled:opacity-60`}
+                    >
+                      <span className="font-semibold">{p.full_name}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono-data text-[10px] font-semibold ${
+                          active
+                            ? "bg-white/20 text-white"
+                            : "bg-[#F1F2EC] text-[#53625A]"
+                        }`}
+                      >
+                        {p.patient_id}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
           </div>
         </div>
       </header>
@@ -329,6 +451,15 @@ export function ChartHeader({
                   {health?.llm_model ?? "fixture"}
                 </dd>
               </div>
+              {health?.quota && (
+                <div className="flex justify-between gap-4">
+                  <dt className="text-[#6E7D75]">Recorded usage</dt>
+                  <dd className="font-mono-data text-[11px] text-[#53625A]">
+                    Meko {health.quota.meko_calls_total} · Nebius {health.quota.nebius_calls_total}{" "}
+                    · Gemini {health.quota.gemini_calls_total}
+                  </dd>
+                </div>
+              )}
               <div className="border-t border-[#E3E5DF] pt-2.5 text-[12px] leading-relaxed text-[#53625A]">
                 Access boundaries are enforced by the ChartLock application gateway under a
                 single-account deployment. Switching roles signs into a separate server session
@@ -364,11 +495,12 @@ export function ChartHeader({
             className="animate-reveal w-full max-w-md rounded-xl border border-[#E3E5DF] bg-white p-6 shadow-[0_20px_48px_-12px_rgba(40,53,47,0.22)]"
           >
             <h2 id="restart-demo-title" className="text-[17px] font-semibold text-[#28352F]">
-              Restart Priya’s demo?
+              Restart {selectedPatientLabel}’s demo?
             </h2>
             <p id="restart-demo-desc" className="mt-2 text-[14px] leading-relaxed text-[#53625A]">
-              This clears the local review decisions and shared update for Priya Sharma so you can
-              walk through the case from the beginning.
+              This clears the local review decisions and shared update for {selectedPatientLabel} (
+              {selectedPatientId}) so you can walk through the case from the beginning. Other
+              patients stay untouched.
             </p>
             <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:justify-end">
               <button

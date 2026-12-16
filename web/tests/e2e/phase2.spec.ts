@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-2");
+const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-4/regressions");
 const PRIVATE_MARKER = "PRIVATE-SYNTH-P101-MARKER-7429";
 
 async function assertNoHorizontalOverflow(page: Page, label: string) {
@@ -74,19 +74,20 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   await page.getByRole("button", { name: "Check shared history" }).click();
   await expect(page.getByRole("heading", { name: "Review required" })).toBeVisible();
 
-  // Billing independent claim check (record ID before correction)
+  // Billing independent claim check (record ID before correction — honest status, not hardcoded "Unchanged")
   await page
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Billing" })
     .click();
   await expect(page.getByText("CLM-101-8842")).toBeVisible();
-  await expect(page.getByText("Current · Unchanged")).toBeVisible();
+  await expect(page.getByText("Current · Independent")).toBeVisible();
   await page.getByText("Independent claim record details").click();
   const billingRecordBefore = await page
     .locator("dt, div")
     .filter({ hasText: /^Record ID:/ })
     .first()
     .innerText();
+  await expect(page.getByText("Clinical dependencies: 0")).toBeVisible();
 
   // Back to Clinical -> Save cited handoff for v1
   await page
@@ -133,7 +134,7 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   await page.getByRole("button", { name: "Review correction again" }).click();
   await page.getByRole("button", { name: "Approve withdrawal" }).click();
 
-  // Step 4: Visible "Update pending" interval + What changed? summary
+  // Step 4: Visible "Update pending" interval + What changed? summary (no Billing claim ID in Clinical!)
   await expect(
     page.getByRole("heading", { name: "Update pending — earlier report blocked immediately." })
   ).toBeVisible();
@@ -142,8 +143,9 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   await expect(whatChangedRegion.getByText("Original reaction report").first()).toBeVisible();
   await expect(whatChangedRegion.getByText("Withdrawn").first()).toBeVisible();
   await expect(whatChangedRegion.getByText("Outdated").first()).toBeVisible();
-  await expect(whatChangedRegion.getByText("Unchanged").first()).toBeVisible();
+  await expect(whatChangedRegion.getByText("Verify in Billing").first()).toBeVisible();
   await expect(whatChangedRegion.getByText("Preserved").first()).toBeVisible();
+  expect(await page.content()).not.toContain("CLM-101-8842");
   await expect(
     whatChangedRegion.getByText(/does not establish that Amoxicillin\/clavulanate is safe/i)
   ).toBeVisible();
@@ -171,6 +173,19 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
 
   // Step 5: Publish & verify withdrawal via separate worker
   expect(runWorker()).toBe(0);
+
+  // Verify the gap state in Pharmacy AFTER verified withdrawal and BEFORE fresh check:
+  // Historical outdated alert is separated; active evaluation does NOT show stale "Review required".
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: "Shared update verified — fresh check required" })
+  ).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole("heading", { name: "Review required" })).toHaveCount(0);
+  await expect(page.getByText("Historical — Outdated")).toBeVisible();
+  await page.screenshot({
+    path: path.join(SHOTS_DIR, "p2r-pharmacy-recheck-gap-1440.png"),
+    fullPage: true,
+  });
 
   // Pharmacy fresh check -> Earlier report withdrawn · History unresolved + replay own outdated alert
   await page.getByRole("button", { name: "Check shared history" }).click();
@@ -236,12 +251,13 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   await expect(replayDialog).toHaveCount(0);
   await expect(handoffReplayTrigger).toBeFocused();
 
-  // Step 7: Billing control unchanged (exact same decision record ID, zero clinical/family details)
+  // Step 7: Billing control unchanged (exact same decision record ID, verified same record, zero clinical/family details)
   await page
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Billing" })
     .click();
-  await expect(page.getByText("Current · Unchanged")).toBeVisible();
+  await expect(page.getByText("Current · Independent")).toBeVisible();
+  await expect(page.getByText("Same record verified")).toBeVisible();
   await page.getByText("Independent claim record details").click();
   const billingRecordAfter = await page
     .locator("dt, div")
@@ -249,6 +265,13 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
     .first()
     .innerText();
   expect(billingRecordAfter).toBe(billingRecordBefore);
+  await expect(page.getByText("Clinical dependencies: 0")).toBeVisible();
+  // Verify Billing can replay its own claim decision cleanly
+  await page.getByRole("button", { name: "Inspect claim record" }).click();
+  const billingReplayDialog = page.getByRole("dialog");
+  await expect(billingReplayDialog.getByText("Stored hashes verified")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(billingReplayDialog).toHaveCount(0);
   const billingHtml = await page.content();
   expect(billingHtml.toLowerCase()).not.toContain("mother");
   expect(billingHtml.toLowerCase()).not.toContain("vance");
@@ -280,4 +303,151 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
     path: path.join(SHOTS_DIR, "p2-08-what-changed-390.png"),
     fullPage: true,
   });
+});
+
+test("Phase 2 repair browser regressions: empty What changed?, out-of-order replay, and delayed Pharmacy response across role switch", async ({
+  page,
+}) => {
+  fs.mkdirSync(SHOTS_DIR, { recursive: true });
+
+  const instance = process.env.CHARTLOCK_TEST_INSTANCE;
+  if (!instance || !/^[a-f0-9]{32}$/.test(instance)) {
+    throw new Error("Use scripts/test-local.sh --browser");
+  }
+  const api = "http://127.0.0.1:18080";
+  await page.route("**/*", (route) =>
+    [api, "http://127.0.0.1:13000"].includes(new URL(route.request().url()).origin)
+      ? route.continue()
+      : route.abort()
+  );
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Priya Sharma" })).toBeVisible();
+
+  // 1. Empty-decisions What changed?: publish v1 and load addendum BEFORE Pharmacy, handoff, or Billing
+  await restartDemo(page);
+  await page.getByRole("button", { name: "Compare notes" }).click();
+  await page.getByRole("button", { name: "Review what to share" }).click();
+  await page.getByRole("button", { name: "Approve and share" }).click();
+  expect(runWorker()).toBe(0);
+  await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.getByRole("button", { name: "Load signed addendum" }).click();
+  const whatChangedRegion = page.getByRole("region", { name: "What changed after correction" });
+  await expect(whatChangedRegion).toBeVisible();
+  await expect(whatChangedRegion.getByText("No prior alert").first()).toBeVisible();
+  await expect(whatChangedRegion.getByText("No prior handoff").first()).toBeVisible();
+  await expect(whatChangedRegion.getByText("Verify in Billing").first()).toBeVisible();
+  await expect(whatChangedRegion.getByText("Review required")).toHaveCount(0);
+  expect(await page.content()).not.toContain("CLM-101-8842");
+  await assertNoHorizontalOverflow(page, "1440 empty What changed");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.screenshot({
+    path: path.join(SHOTS_DIR, "p2r-empty-what-changed-1440.png"),
+    fullPage: true,
+  });
+
+  // 2. Delayed Pharmacy reconcile response across role switch must NOT overwrite Clinical state
+  await page
+    .getByRole("navigation", { name: "View demo as" })
+    .getByRole("button", { name: "Pharmacy" })
+    .click();
+  await expect(page.getByRole("button", { name: "Check shared history" })).toBeVisible();
+
+  let releaseSlowPharmacy!: () => void;
+  const slowPharmacyBarrier = new Promise<void>((resolve) => {
+    releaseSlowPharmacy = resolve;
+  });
+  let sawSlowPharmacy = false;
+  await page.route(
+    "**/api/pharmacy/patients/P-101/reconcile",
+    async (route) => {
+      sawSlowPharmacy = true;
+      await slowPharmacyBarrier;
+      try {
+        await route.continue();
+      } catch {
+        // Request may already be aborted by the session switch AbortController.
+      }
+    },
+    { times: 1 }
+  );
+
+  await page.getByRole("button", { name: "Check shared history" }).click();
+  await expect.poll(() => sawSlowPharmacy).toBe(true);
+
+  // Switch back to Clinical BEFORE the slow Pharmacy request resolves
+  await page
+    .getByRole("navigation", { name: "View demo as" })
+    .getByRole("button", { name: "Clinical" })
+    .click();
+  await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible();
+
+  // Release the delayed Pharmacy response and verify Clinical state stays completely intact
+  releaseSlowPharmacy();
+  await page.waitForTimeout(300);
+  await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible();
+  await expect(page.getByText("Shared history is unavailable")).toHaveCount(0);
+
+  // 3. Out-of-order Historical Replay responses: delayed first replay must NOT overwrite newer replay
+  // Complete Pharmacy + handoff + withdrawal so we have 2 distinct replayable historical decisions
+  await page
+    .getByRole("navigation", { name: "View demo as" })
+    .getByRole("button", { name: "Pharmacy" })
+    .click();
+  await page.getByRole("button", { name: "Check shared history" }).click();
+  await expect(page.getByRole("heading", { name: "Review required" })).toBeVisible();
+
+  await page
+    .getByRole("navigation", { name: "View demo as" })
+    .getByRole("button", { name: "Clinical" })
+    .click();
+  await page.getByRole("button", { name: "Save clinical handoff" }).click();
+  await expect(page.getByText("Handoff saved and verified")).toBeVisible();
+  await page.getByRole("button", { name: "Review correction" }).click();
+  await page.getByRole("button", { name: "Approve withdrawal" }).click();
+  expect(runWorker()).toBe(0);
+  await expect(
+    page.getByRole("heading", { name: "Earlier report withdrawn from shared care" })
+  ).toBeVisible({ timeout: 15_000 });
+
+  const inspectBtns = whatChangedRegion.getByRole("button", { name: "Inspect historical" });
+  await expect(inspectBtns).toHaveCount(2);
+
+  let releaseFirstReplay!: () => void;
+  const firstReplayBarrier = new Promise<void>((resolve) => {
+    releaseFirstReplay = resolve;
+  });
+  let replayCallCount = 0;
+  await page.route("**/api/patients/P-101/decisions/*/replay", async (route) => {
+    replayCallCount += 1;
+    if (replayCallCount === 1) {
+      await firstReplayBarrier;
+      try {
+        await route.continue();
+      } catch {
+        // Aborted by newer replay request
+      }
+      return;
+    }
+    await route.continue();
+  });
+
+  // Trigger first replay (Pharmacy alert -> Review required), held by barrier
+  await inspectBtns.nth(0).click();
+  await expect.poll(() => replayCallCount).toBe(1);
+  // Close drawer while first replay is in-flight, then open second replay (Clinical handoff -> Clinical handoff prepared)
+  await page.keyboard.press("Escape");
+  await inspectBtns.nth(1).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Clinical handoff prepared" })).toBeVisible();
+
+  // Release delayed first replay; drawer MUST still show Clinical handoff prepared (never overwritten!)
+  releaseFirstReplay();
+  await page.waitForTimeout(300);
+  await expect(dialog.getByRole("heading", { name: "Clinical handoff prepared" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
 });

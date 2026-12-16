@@ -1,0 +1,70 @@
+{
+  "pipeline_version": "1.0.0",
+  "mode": "offline_synthetic",
+  "synthea": {
+    "pinned_release": "v3.2.0",
+    "seed": 20261215,
+    "clinician_seed": 20261216,
+    "population": 16,
+    "reference_date": "2026-10-15",
+    "exporter": {
+      "fhir_version": "R4",
+      "fhir_export": true,
+      "ccda_export": false,
+      "csv_export": false,
+      "hospital_fhir_export": false,
+      "practitioner_fhir_export": false
+    },
+    "note": "Pass --synthea-jar /path/to/synthea-with-dependencies.jar to run the pinned Synthea CLI locally; without a local JAR the pipeline emits accurately labeled hand-authored synthetic FHIR R4 base bundles."
+  },
+  "demo_freshness_window_days": 180,
+  "protected_demo_patients": [
+    "P-101",
+    "P-102"
+  ],
+  "adaption_labs": {
+    "enabled_by_default": false,
+    "historical_credit_ceiling": 1000,
+    "pilot_max_rows": 24,
+    "recipes": {
+      "free_form_templates": "invent",
+      "controlled_rephrasing": "create_and_adapt",
+      "prompt_rephrase": true,
+      "deduplicate": false
+    }
+  },
+  "primary_references": [
+    {
+      "id": "REF-DAILYMED-AMOX-CLAV",
+      "title": "DailyMed Amoxicillin and Clavulanate Potassium Prescribing Information",
+      "url": "https://www.dailymed.nlm.nih.gov/dailymed/fda/fdaDrugXsl.cfm?setid=04a31a42-d79e-bbb4-e063-6394a90a63ee&type=display",
+      "revision": "2025-11",
+      "excerpt": "Amoxicillin is an aminopenicillin in the beta-lactam penicillin class; history of serious hypersensitivity reaction to penicillins requires clinician/pharmacist review prior to administration.",
+      "rule_id": "RULE-BETA-LACTAM-V1"
+    },
+    {
+      "id": "REF-CDC-PENICILLIN",
+      "title": "CDC STI Treatment Guidelines — Penicillin Allergy Evaluation",
+      "url": "https://www.cdc.gov/std/treatment-guidelines/penicillin-allergy.htm",
+      "revision": "2021-07",
+      "excerpt": "Unverified patient-reported penicillin reactions such as remote rash require structured allergy history evaluation rather than assuming either confirmed anaphylaxis or universal tolerance.",
+      "rule_id": "RULE-BETA-LACTAM-V1"
+    },
+    {
+      "id": "REF-DAILYMED-IBUPROFEN",
+      "title": "DailyMed Ibuprofen Prescribing Information — Anticoagulant Interaction",
+      "url": "https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=ab2f1a30-611b-41b6-9baf-6a82305da845",
+      "revision": "2025-09",
+      "excerpt": "Concomitant use of NSAIDs such as ibuprofen with anticoagulants such as warfarin carries an increased risk of serious gastrointestinal bleeding compared with either agent alone.",
+      "rule_id": "RULE-WARFARIN-NSAID-V1"
+    },
+    {
+      "id": "REF-FDA-METFORMIN-EGFR",
+      "title": "FDA Metformin Hydrochloride Prescribing Information (NDA 021574s020, p. 8)",
+      "url": "https://www.accessdata.fda.gov/drugsatfda_docs/label/2017/021574s020lbl.pdf#page=8",
+      "revision": "2017-04",
+      "excerpt": "Obtain an estimated glomerular filtration rate (eGFR) prior to initiating metformin and at least annually thereafter. Demo freshness cutoff (180 days) is a fixture policy distinct from the FDA baseline requirement.",
+      "rule_id": "RULE-METFORMIN-EGFR-V1"
+    }
+  ]
+}

@@ -16,6 +16,7 @@ interface WhatChangedCardProps {
   summary: WhatChangedSummary;
   onInspectDecision: (decisionId: string, triggerEl: HTMLButtonElement | null) => void;
   onSwitchToBilling?: () => void;
+  onOpenTimeline?: () => void;
 }
 
 function getToneClasses(tone: string): string {
@@ -52,6 +53,7 @@ export function WhatChangedCard({
   summary,
   onInspectDecision,
   onSwitchToBilling,
+  onOpenTimeline,
 }: WhatChangedCardProps) {
   if (!summary.has_correction || summary.rows.length === 0) return null;
 
@@ -79,9 +81,21 @@ export function WhatChangedCard({
           </div>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full bg-white px-3 py-1 text-[12px] font-semibold text-[#34594D] ring-1 ring-[#CDDDCF] sm:self-center">
-          Next: {summary.next_actor}
-        </span>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-3 py-1 text-[12px] font-semibold text-[#34594D] ring-1 ring-[#CDDDCF]">
+            Next: {summary.next_actor}
+          </span>
+          {onOpenTimeline && (
+            <button
+              type="button"
+              onClick={onOpenTimeline}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-[9px] border border-[#CBD0C6] bg-white px-2.5 py-1 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
+            >
+              Full timeline
+              <ArrowRight className="h-3 w-3" strokeWidth={1.85} />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Desktop / Tablet Structured Comparison Table */}

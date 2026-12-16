@@ -1,6 +1,9 @@
 //! Independent diagnostics. No DB, worker, conversations or publisher operations.
-use chartlock_core::{ClinicalDocument, sha256_hex, validate_clinical_extraction};
-use chartlock_llm::{GeminiClient, LlmClient, LlmError};
+use chartlock_core::{
+    ClinicalDocument, DEFAULT_GEMINI_MODEL, resolve_llm_config, sha256_hex,
+    validate_clinical_extraction,
+};
+use chartlock_llm::{GeminiClient, LlmClient, LlmError, NebiusClient};
 use chartlock_meko::{LiveMekoAdapter, MekoAdapter};
 use std::process::ExitCode;
 
@@ -54,11 +57,19 @@ fn notes() -> Vec<ClinicalDocument> {
 
 async fn gemini() -> Result<(), &'static str> {
     let key = setting("GEMINI_API_KEY").ok_or("Gemini key missing")?;
-    let model = setting("LLM_MODEL").unwrap_or_else(|| "gemini-3.8-flash".into());
-    if model != "gemini-3.8-flash" {
+    let nebius_model = setting("NEBIUS_MODEL");
+    let llm_model = setting("LLM_MODEL");
+    let resolved = resolve_llm_config(
+        Some("gemini"),
+        nebius_model.as_deref(),
+        llm_model.as_deref(),
+    )
+    .map_err(|_| "Conflicting or invalid Gemini model setting")?;
+    if resolved.model != DEFAULT_GEMINI_MODEL {
         return Err("Check pinned model before use");
     }
-    let client = GeminiClient::new(key, model).map_err(|_| "Gemini configuration failed")?;
+    let client =
+        GeminiClient::new(key, resolved.model).map_err(|_| "Gemini configuration failed")?;
     let docs = notes();
     println!("Gemini synthetic extraction, one attempt, no Meko");
     let result = client
@@ -142,10 +153,64 @@ async fn meko() -> Result<(), &'static str> {
     Ok(())
 }
 
+async fn nebius() -> Result<(), &'static str> {
+    let key = setting("NEBIUS_API_KEY").ok_or("Nebius key missing")?;
+    let api_url = setting("NEBIUS_API_URL")
+        .unwrap_or_else(|| "https://api.tokenfactory.nebius.com/v1".into());
+    let nebius_model = setting("NEBIUS_MODEL");
+    let llm_model = setting("LLM_MODEL");
+    let resolved = resolve_llm_config(
+        Some("nebius"),
+        nebius_model.as_deref(),
+        llm_model.as_deref(),
+    )
+    .map_err(|_| "Conflicting or invalid Nebius model setting")?;
+    let model = resolved.model;
+    let client = NebiusClient::new(key, api_url, model.clone())
+        .map_err(|_| "Nebius configuration failed")?;
+    let docs = notes();
+    println!("Nebius Token Factory synthetic extraction ({model}), one attempt, no Meko");
+    let result = client
+        .extract_clinical_discrepancy("P-101", &docs)
+        .await
+        .map_err(|e| match e {
+            LlmError::Http(e) if e.is_timeout() => "Timeout, outcome unknown",
+            LlmError::ProviderStatus { status, .. } => {
+                println!("HTTP {status}");
+                "Request rejected"
+            }
+            LlmError::InvalidOutput(msg) => {
+                println!("Invalid structured response: {msg}");
+                "Invalid structured response"
+            }
+            _ => "Transport failure",
+        })?;
+    println!(
+        "Latency {} ms, input tokens {}, output tokens {} (zero if unreported)",
+        result.latency_ms, result.input_tokens, result.output_tokens
+    );
+    validate_clinical_extraction(
+        "P-101",
+        &docs,
+        result.candidate,
+        "diagnostic",
+        1,
+        "diagnostic",
+    )
+    .map_err(|e| {
+        println!("Validation detail: {e}");
+        "Evidence validation failed"
+    })?;
+    println!("Schema and P-101 evidence validated. No approval or publication.");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let result = if args == ["gemini", "--authorized-free-tier"] {
+    let result = if args == ["nebius", "--authorized-free-tier"] {
+        nebius().await
+    } else if args == ["gemini", "--authorized-free-tier"] {
         gemini().await
     } else if args == ["meko", "--authorized-free-tier"] {
         meko().await

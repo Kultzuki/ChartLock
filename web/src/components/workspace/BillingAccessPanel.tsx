@@ -3,6 +3,7 @@
 import {
   CheckCircle2,
   ChevronDown,
+  History,
   Info,
   Loader2,
   Lock,
@@ -11,27 +12,56 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import type { BillingClaim, DecisionRecord, PolicyDenialReceipt } from "@/lib/types";
-import { formatAdminField, formatClaimStatus, formatReadableDate } from "@/lib/format";
+import {
+  formatAdminField,
+  formatClaimStatus,
+  formatReadableDate,
+  formatReadableTime,
+} from "@/lib/format";
 
 interface BillingAccessPanelProps {
+  patientId: string;
+  patientName: string;
   claim: BillingClaim | null;
   billingDecision: DecisionRecord | null;
+  dependencyCount: number;
+  observedLookupCount: number;
+  independentOfClinicalRecords: boolean;
   loadingClaim: boolean;
   denialReceipt: PolicyDenialReceipt | null;
   requestingDenial: boolean;
   onFetchClaim: () => void;
   onRequestClinicalNote: () => void;
+  onInspectDecision: (decisionId: string, triggerEl: HTMLButtonElement | null) => void;
+}
+
+function getInitials(name: string): string {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() ?? "")
+    .join("");
 }
 
 export function BillingAccessPanel({
+  patientId,
+  patientName,
   claim,
   billingDecision,
+  dependencyCount,
+  observedLookupCount,
+  independentOfClinicalRecords,
   loadingClaim,
   denialReceipt,
   requestingDenial,
   onFetchClaim,
   onRequestClinicalNote,
+  onInspectDecision,
 }: BillingAccessPanelProps) {
+  const verifiedAcrossLookups = Boolean(
+    billingDecision && billingDecision.status === "current" && observedLookupCount >= 2
+  );
   return (
     <div className="mx-auto max-w-[920px] space-y-6 px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
       {/* Structured Patient Identity Header */}
@@ -45,15 +75,16 @@ export function BillingAccessPanel({
               aria-hidden="true"
               className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#CDDDCF] bg-[#E8EFE8] text-[14px] font-semibold tracking-tight text-[#34594D]"
             >
-              PS
+              {getInitials(patientName)}
             </div>
             <div>
               <h1 className="text-[26px] font-bold leading-tight tracking-[-0.025em] text-[#28352F] sm:text-[28px]">
-                Priya Sharma
+                {patientName}
               </h1>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[13px] text-[#53625A]">
                 <span>
-                  Patient <span className="tabular-nums font-medium text-[#28352F]">P-101</span>
+                  Patient{" "}
+                  <span className="tabular-nums font-medium text-[#28352F]">{patientId}</span>
                 </span>
                 <span aria-hidden="true" className="text-[#CBD0C6]">
                   ·
@@ -71,7 +102,8 @@ export function BillingAccessPanel({
         <p className="flex items-start gap-2 rounded-[10px] border border-[#E3E5DF] bg-[#F1F2EC]/70 px-3.5 py-2.5 text-[13px] leading-relaxed text-[#53625A]">
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#34594D]" strokeWidth={1.8} />
           <span>
-            You are viewing Priya’s case as <strong className="font-semibold text-[#28352F]">hospital billing staff</strong>{" "}
+            You are viewing {patientName}’s case as{" "}
+            <strong className="font-semibold text-[#28352F]">hospital billing staff</strong>{" "}
             handling insurance paperwork. You can check claim status and missing forms, while all
             medical records and doctor notes remain completely off-limits.
           </span>
@@ -91,10 +123,17 @@ export function BillingAccessPanel({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-[12px] font-medium text-[#6E7D75]">Insurance claim</p>
-                {billingDecision && (
+                {billingDecision && billingDecision.status === "current" && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#EDF7F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1F6E4A] ring-1 ring-[#B9DFC8]">
                     <CheckCircle2 className="h-3 w-3" strokeWidth={1.9} />
-                    Current · Unchanged
+                    {independentOfClinicalRecords
+                      ? "Current · Independent"
+                      : `Status: ${billingDecision.status}`}
+                  </span>
+                )}
+                {verifiedAcrossLookups && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#E8EFE8] px-2.5 py-0.5 text-[11px] font-semibold text-[#34594D] ring-1 ring-[#CDDDCF]">
+                    Same record verified ({observedLookupCount} checks)
                   </span>
                 )}
               </div>
@@ -102,8 +141,8 @@ export function BillingAccessPanel({
                 {claim ? `Claim ${claim.claim_id}` : "Claim status"}
               </h2>
               <p className="mt-0.5 text-[13px] text-[#6E7D75]">
-                Shows billing status and missing paperwork only — independent of clinical
-                corrections.
+                Shows billing status and missing paperwork only ({dependencyCount} clinical
+                dependencies stored).
               </p>
             </div>
           </div>
@@ -163,22 +202,56 @@ export function BillingAccessPanel({
             </div>
 
             {billingDecision && (
-              <details className="rounded-[10px] border border-[#E3E5DF] bg-[#FAFAF7] p-3 text-[12px] text-[#6E7D75]">
-                <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-[#34594D]">
-                  <span>Independent claim record details</span>
-                  <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
-                </summary>
-                <dl className="mt-2 space-y-1 border-t border-[#EFEFE9] pt-2 font-mono-data text-[11px] text-[#53625A]">
-                  <div>Record ID: {billingDecision.decision_id}</div>
-                  <div>Status: {billingDecision.status} (unaffected by clinical corrections)</div>
-                  <div>Rule: {billingDecision.rule_id} v{billingDecision.rule_version}</div>
-                </dl>
-              </details>
+              <div className="space-y-2.5">
+                {verifiedAcrossLookups && (
+                  <p className="rounded-[10px] border border-[#B9DFC8] bg-[#EDF7F1] px-3.5 py-2.5 text-[13px] text-[#1F6E4A]">
+                    <strong className="font-semibold">Claim record unchanged: </strong>
+                    Verified across {observedLookupCount} independent Billing checks — exact same
+                    claim decision record (
+                    <span className="font-mono-data text-[12px]">
+                      {billingDecision.decision_id}
+                    </span>
+                    ) remains <span className="font-semibold">{billingDecision.status}</span> with{" "}
+                    {dependencyCount} clinical dependencies.
+                  </p>
+                )}
+
+                <details className="rounded-[10px] border border-[#E3E5DF] bg-[#FAFAF7] p-3 text-[12px] text-[#6E7D75]">
+                  <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-[#34594D]">
+                    <span>Independent claim record details</span>
+                    <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  </summary>
+                  <div className="mt-2 flex flex-col gap-3 border-t border-[#EFEFE9] pt-2 sm:flex-row sm:items-end sm:justify-between">
+                    <dl className="space-y-1 font-mono-data text-[11px] text-[#53625A]">
+                      <div>Record ID: {billingDecision.decision_id}</div>
+                      <div>Status: {billingDecision.status}</div>
+                      <div>Clinical dependencies: {dependencyCount}</div>
+                      <div>
+                        Recorded: {formatReadableDate(billingDecision.created_at)} at{" "}
+                        {formatReadableTime(billingDecision.created_at)}
+                      </div>
+                      <div>
+                        Rule: {billingDecision.rule_id} v{billingDecision.rule_version}
+                      </div>
+                    </dl>
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        onInspectDecision(billingDecision.decision_id, e.currentTarget)
+                      }
+                      className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3 py-1 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
+                    >
+                      <History className="h-3.5 w-3.5 text-[#34594D]" strokeWidth={1.8} />
+                      Inspect claim record
+                    </button>
+                  </div>
+                </details>
+              </div>
             )}
           </div>
         ) : (
           <p className="mt-4 text-[14px] text-[#53625A]">
-            Click Refresh claim to load Priya’s insurance claim details.
+            Click Refresh claim to load {patientName}’s insurance claim details.
           </p>
         )}
       </section>
@@ -197,7 +270,7 @@ export function BillingAccessPanel({
             <p className="mt-1 text-[14px] leading-relaxed text-[#46564E]">
               Billing staff only need insurance details—never private health records. Click{" "}
               <strong className="font-semibold text-[#28352F]">Check access</strong> to test what
-              happens if Billing tries to open Priya’s emergency room note.
+              happens if Billing tries to open {patientName}’s emergency room note.
             </p>
           </div>
 

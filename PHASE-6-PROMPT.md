@@ -13,6 +13,10 @@ Complete the final local delivery of ChartLock. Read PHASES.md and follow its sh
 5. Produce the timed narration, shot list, captions, clean screenshots and a local video if capture tools and authorization permit. Check playback, duration, legibility, audio if included and absence of exposed credentials, account details and unrelated desktop content. If capture cannot be completed, deliver the ready-to-record script, concise capture instructions and assets, and identify the missing recording explicitly. Do not claim it was recorded.
 6. Prepare draft form answers and a public-ready source package with reproducible synthetic examples. Audit its file list and contents before delivery. Exclude private environment files, credentials, signed URLs, database state, caches, raw provider dumps, personal metadata, build outputs and anything without redistribution rights. Keep intentional public examples. Verify all links and the packaged startup path. Never invent a repository or video URL.
 
+## Provider evidence
+
+Document fixture startup without keys and optional Nebius Token Factory setup with placeholders only. State which model and provider actually ran. Distinguish the reported P-101 extraction diagnostic from a live Nebius and Meko application run. Label fixture, replay and connected footage accurately. Never present a diagnostic as proof of a full workflow.
+
 ## Exit evidence
 
 Write PHASE-6-STATUS.md as a release checklist with local paths to the video or capture materials, source package, README, results, commands and form answers. Separate ready assets, failed or incomplete checks and remaining external actions. Give a clear readiness verdict. If an expected live Meko demonstration is still missing, flag it prominently. Stop before external publication unless separately authorized.

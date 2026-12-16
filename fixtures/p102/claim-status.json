@@ -1,0 +1,8 @@
+{
+  "claim_id": "CLM-102-4419",
+  "patient_id": "P-102",
+  "encounter_date": "2026-10-04",
+  "claim_status": "IN_REVIEW_ADMIN_COMPLETE",
+  "missing_admin_fields": [],
+  "administrative_note": "Administrative fields verified complete; claim is in routine payer adjudication with no missing paperwork."
+}

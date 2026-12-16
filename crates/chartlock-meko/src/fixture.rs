@@ -132,6 +132,7 @@ impl FixtureMekoAdapter {
 
     fn record_call(&self, datapack_id: &str) {
         self.total_calls.fetch_add(1, Ordering::SeqCst);
+        chartlock_core::record_scoped_meko_call();
         let mut s = self.store.write().unwrap();
         *s.calls_by_pack.entry(datapack_id.to_string()).or_insert(0) += 1;
     }
@@ -168,6 +169,34 @@ impl MekoAdapter for FixtureMekoAdapter {
             DatapackInfo {
                 datapack_id: "00000000-0000-4000-8000-000000000104".into(),
                 datapack_name: "p101-shared-care".into(),
+                conversation_search_opt_out: Some(true),
+                memory_count: 0,
+                collective_memory_count: 0,
+            },
+            DatapackInfo {
+                datapack_id: "00000000-0000-4000-8000-000000000201".into(),
+                datapack_name: "p102-clinical".into(),
+                conversation_search_opt_out: Some(false),
+                memory_count: 0,
+                collective_memory_count: 0,
+            },
+            DatapackInfo {
+                datapack_id: "00000000-0000-4000-8000-000000000202".into(),
+                datapack_name: "p102-pharmacy".into(),
+                conversation_search_opt_out: Some(false),
+                memory_count: 0,
+                collective_memory_count: 0,
+            },
+            DatapackInfo {
+                datapack_id: "00000000-0000-4000-8000-000000000203".into(),
+                datapack_name: "p102-billing".into(),
+                conversation_search_opt_out: Some(false),
+                memory_count: 0,
+                collective_memory_count: 0,
+            },
+            DatapackInfo {
+                datapack_id: "00000000-0000-4000-8000-000000000204".into(),
+                datapack_name: "p102-shared-care".into(),
                 conversation_search_opt_out: Some(true),
                 memory_count: 0,
                 collective_memory_count: 0,

@@ -1,0 +1,11 @@
+{
+  "order_id": "ord-p102-amox-01",
+  "patient_id": "P-102",
+  "source_id": "ehr-order-102",
+  "version": 1,
+  "event_kind": "order",
+  "drug_name": "Amoxicillin/clavulanate",
+  "dose": "875 mg / 125 mg PO every 12 hours for 7 days",
+  "status": "proposed",
+  "effective_at": "2026-12-15T09:20:00Z"
+}

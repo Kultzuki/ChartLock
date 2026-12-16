@@ -1,14 +1,17 @@
 pub mod phase2;
+pub mod phase3;
 pub use phase2::*;
+pub use phase3::*;
 
 use chartlock_core::{
     AuthenticatedPrincipal, BillingClaim, ClinicalDocument, FactLifecycleState, HandoffCitation,
     MedicationRuleEvaluation, PackDomain, PharmacyOutcome, ProposedMedicationOrder, Role,
-    RuntimeMode, SYNTHETIC_PRIVATE_MARKER_P101, ShareableFactPayload, sha256_hex,
-    validate_clinical_extraction,
+    RuntimeMode, ShareableFactPayload, contains_private_clinical_marker, patient_fact_id,
+    patient_receipt_prefix, sha256_hex, validate_clinical_extraction,
 };
 use chartlock_db::{
     AuditEventInsert, DbError, DbRepo, DecisionRecord, FactVersionRecord, OutboxJob,
+    build_decision_integrity,
 };
 use chartlock_llm::LlmClient;
 use chartlock_meko::MemoryItem;
@@ -45,6 +48,7 @@ impl From<DbError> for GatewayError {
                 "source revision changed (expected {expected}, current {current})"
             )),
             DbError::DuplicateDecision(m) => GatewayError::Duplicate(m),
+            DbError::WithdrawnEvidence(m) => GatewayError::Validation(m),
             other => GatewayError::Internal(other.to_string()),
         }
     }
@@ -57,6 +61,7 @@ pub struct ClinicalWorkspaceView {
     pub dob: String,
     pub mrn: String,
     pub synthetic_banner: String,
+    pub supports_addendum: bool,
     pub mode: RuntimeMode,
     pub documents: Vec<ClinicalDocument>,
     pub proposed_order: Option<ProposedMedicationOrder>,
@@ -74,11 +79,16 @@ pub struct ClinicalWorkspaceView {
 pub struct PharmacyWorkspaceView {
     pub patient_id: String,
     pub patient_name: String,
+    pub dob: String,
+    pub mrn: String,
     pub synthetic_banner: String,
     pub mode: RuntimeMode,
     pub proposed_order: Option<ProposedMedicationOrder>,
     pub latest_evaluation: Option<MedicationRuleEvaluation>,
     pub latest_decision: Option<DecisionRecord>,
+    pub current_decision: Option<DecisionRecord>,
+    pub latest_outdated_decision: Option<DecisionRecord>,
+    pub recheck_required: bool,
     pub update_pending: bool,
     pub pending_publication_id: Option<String>,
     pub meko_trace_ref: Option<String>,
@@ -182,6 +192,26 @@ impl ClinicalGateway {
                 .db
                 .resolve_pack_uuid(patient_id, PackDomain::SharedCare, self.mode)
                 .await?;
+            let withdrawn_block = if !fact.is_withdrawal {
+                self.db
+                    .is_source_evidence_withdrawn(
+                        patient_id,
+                        &fact.fact_id,
+                        &fact.substance,
+                        &fact.source_doc_id,
+                        fact.source_doc_version,
+                        &fact.source_doc_sha256,
+                    )
+                    .await?
+                    .is_some()
+                    || self
+                        .db
+                        .has_pending_withdrawal(patient_id, self.mode)
+                        .await?
+                        .is_some()
+            } else {
+                false
+            };
             if !supports(
                 &fact.source_doc_id,
                 fact.source_doc_version,
@@ -192,6 +222,7 @@ impl ClinicalGateway {
                 &fact.review.comparison_sha256,
             ) || fact.review.destination != pack
                 || fact.review.policy != chartlock_core::POLICY_VERSION
+                || withdrawn_block
             {
                 fact.status = "stale_source_changed".into();
             }
@@ -210,53 +241,134 @@ impl ClinicalGateway {
             .db
             .get_active_published_fact(patient_id, self.mode, "clinical")
             .await?;
-        let order_id = proposed_order.as_ref().map(|o| o.order_id.as_str());
-        let mode_str = self.mode.as_str();
 
-        // Strictly server-verified links to current pharmacy & handoff decisions matching the active published fact
-        let current_pharmacy_decision = active_published.as_ref().and_then(|(af, ao)| {
-            recent_decisions
-                .iter()
-                .find(|d| {
-                    d.role == "pharmacy"
-                        && d.status == "current"
-                        && d.mode == mode_str
-                        && d.order_id.as_deref() == order_id
-                        && d.fact_id.as_deref() == Some(af.fact_id.as_str())
-                        && d.fact_version == Some(af.version)
-                        && d.fact_digest.as_deref() == Some(af.approved_payload_sha256.as_str())
-                        && d.publication_id.as_deref() == Some(ao.publication_id.as_str())
-                })
-                .cloned()
+        // Exact scoped server-verified queries independent of recent_decisions pagination (LIMIT 25)
+        let (current_pharmacy_decision, current_handoff) =
+            if let (Some((af, ao)), Some(order)) = (&active_published, &proposed_order) {
+                let pharm = self
+                    .db
+                    .find_current_decision_for_fact(
+                        patient_id,
+                        Role::Clinical,
+                        "pharmacy",
+                        None,
+                        self.mode,
+                        &order.order_id,
+                        &af.fact_id,
+                        af.version,
+                        &af.approved_payload_sha256,
+                        &ao.publication_id,
+                    )
+                    .await?;
+                let handoff = self
+                    .db
+                    .find_current_decision_for_fact(
+                        patient_id,
+                        Role::Clinical,
+                        "clinical",
+                        Some("handoff_prepared"),
+                        self.mode,
+                        &order.order_id,
+                        &af.fact_id,
+                        af.version,
+                        &af.approved_payload_sha256,
+                        &ao.publication_id,
+                    )
+                    .await?;
+                (pharm, handoff)
+            } else {
+                (None, None)
+            };
+
+        let original_fact = fact_versions.iter().find(|f| {
+            !f.is_withdrawal && matches!(f.status.as_str(), "published_verified" | "superseded")
         });
+        let dependent_on_original = if let Some(orig) = original_fact {
+            self.db
+                .find_decisions_dependent_on_fact(
+                    patient_id,
+                    Role::Clinical,
+                    self.mode,
+                    &orig.fact_id,
+                    orig.version,
+                )
+                .await?
+        } else {
+            Vec::new()
+        };
 
-        let current_handoff = active_published.as_ref().and_then(|(af, ao)| {
-            recent_decisions
-                .iter()
-                .find(|d| {
-                    d.role == "clinical"
-                        && d.status == "current"
-                        && d.outcome == "handoff_prepared"
-                        && d.mode == mode_str
-                        && d.order_id.as_deref() == order_id
-                        && d.fact_id.as_deref() == Some(af.fact_id.as_str())
-                        && d.fact_version == Some(af.version)
-                        && d.fact_digest.as_deref() == Some(af.approved_payload_sha256.as_str())
-                        && d.publication_id.as_deref() == Some(ao.publication_id.as_str())
-                })
-                .cloned()
+        let correction_fact = fact_versions.iter().find(|f| f.is_withdrawal);
+        let (current_pharmacy_after_withdrawal, revised_handoff) =
+            if let (Some(cf), Some(order)) = (correction_fact, &proposed_order) {
+                if cf.status == "published_verified" {
+                    if let Some(co) = self.db.get_outbox_by_fact(&cf.fact_id, cf.version).await? {
+                        let post_pharm = self
+                            .db
+                            .find_current_decision_for_fact(
+                                patient_id,
+                                Role::Clinical,
+                                "pharmacy",
+                                None,
+                                self.mode,
+                                &order.order_id,
+                                &cf.fact_id,
+                                cf.version,
+                                &cf.approved_payload_sha256,
+                                &co.publication_id,
+                            )
+                            .await?;
+                        let post_handoff = self
+                            .db
+                            .find_current_decision_for_fact(
+                                patient_id,
+                                Role::Clinical,
+                                "clinical",
+                                Some("handoff_prepared"),
+                                self.mode,
+                                &order.order_id,
+                                &cf.fact_id,
+                                cf.version,
+                                &cf.approved_payload_sha256,
+                                &co.publication_id,
+                            )
+                            .await?;
+                        (post_pharm, post_handoff)
+                    } else {
+                        (None, None)
+                    }
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+
+        let profile = self
+            .db
+            .get_patient_profile(patient_id)
+            .await?
+            .ok_or_else(|| GatewayError::Forbidden("Access denied".into()))?;
+        let addendum_loaded = documents.iter().any(|d| d.doc_type == "signed_addendum");
+        let what_changed = build_what_changed_summary(WhatChangedEvidence {
+            documents: &documents,
+            fact_versions: &fact_versions,
+            dependent_on_original: &dependent_on_original,
+            current_pharmacy_after_withdrawal: current_pharmacy_after_withdrawal.as_ref(),
+            revised_handoff: revised_handoff.as_ref(),
+            drug_name: proposed_order
+                .as_ref()
+                .map(|o| o.drug_name.as_str())
+                .unwrap_or("the proposed medication"),
+            mode: self.mode,
         });
-
-        let addendum_loaded = documents.iter().any(|d| d.document_id == ADDENDUM_DOC_ID);
-        let what_changed =
-            build_what_changed_summary(&documents, &fact_versions, &recent_decisions, self.mode);
 
         Ok(ClinicalWorkspaceView {
-            patient_id: patient_id.to_string(),
-            patient_name: "Priya Sharma".to_string(),
-            dob: "1984-07-19".to_string(),
-            mrn: "SYN-P101".to_string(),
-            synthetic_banner: "Synthetic data · For demonstration only.".to_string(),
+            patient_id: profile.patient_id,
+            patient_name: profile.full_name,
+            dob: profile.dob.format("%Y-%m-%d").to_string(),
+            mrn: profile.mrn,
+            synthetic_banner: profile.synthetic_banner,
+            supports_addendum: profile.supports_addendum,
             mode: self.mode,
             documents,
             proposed_order,
@@ -301,11 +413,11 @@ impl ClinicalGateway {
             .await
             .map_err(|_| GatewayError::SourceUnavailable("Model extraction unavailable".into()))?;
 
-        if extraction.provider == "gemini" {
+        if extraction.provider == "nebius" || extraction.provider == "gemini" {
             let _ = self
                 .db
                 .record_quota_usage(
-                    "gemini",
+                    &extraction.provider,
                     "extract_clinical_discrepancy",
                     None,
                     "ok",
@@ -316,15 +428,99 @@ impl ClinicalGateway {
                 .await;
         }
 
-        let validated = validate_clinical_extraction(
+        let fact_id = patient_fact_id(patient_id);
+        let receipt = format!("{}-01", patient_receipt_prefix(patient_id));
+        let candidate_subject = extraction.candidate.subject.clone();
+        let validated = match validate_clinical_extraction(
             patient_id,
             &docs,
             extraction.candidate,
-            "F-101-01",
+            &fact_id,
             1,
-            "R-P101-01",
-        )
-        .map_err(|_| GatewayError::Validation("Unsupported clinical evidence".into()))?;
+            &receipt,
+        ) {
+            Ok(v) => v,
+            Err(chartlock_core::ValidationError::EvidenceBackedNoPatientAssertion {
+                reason,
+                doc_id,
+                offset_start,
+                offset_end,
+                ..
+            }) => {
+                let (summary, user_msg, reason_code) = match reason {
+                    chartlock_core::NoPatientAssertionReason::FamilyHistoryOnly => (
+                        "No personal reaction documented (family history only); zero shared-care draft created.",
+                        "No personal reaction found: the note records family history only, which cannot become a patient-attributed allergy report.",
+                        "family_history_only",
+                    ),
+                    chartlock_core::NoPatientAssertionReason::ExplicitDenial => (
+                        "Explicit patient denial recorded; zero shared-care draft created.",
+                        "No personal reaction found: the note preserves an explicit denial without asserting universal medication safety.",
+                        "explicit_denial",
+                    ),
+                };
+                self.db
+                    .record_audit(AuditEventInsert {
+                        run_id: Some(run_id),
+                        session_id: Some(principal.session_id),
+                        actor_principal_id: principal.principal_id.clone(),
+                        actor_role: "clinical".to_string(),
+                        agent_name: "clinical_reviewer_agent".to_string(),
+                        action: "extract_discrepancy".to_string(),
+                        patient_id: patient_id.to_string(),
+                        pack_domain: Some("clinical".to_string()),
+                        purpose: "medication_reconciliation_review".to_string(),
+                        result: "no_patient_assertion".to_string(),
+                        evidence_refs_json: serde_json::json!({
+                            "subject": candidate_subject,
+                            "reason": reason_code,
+                            "verified_doc_id": doc_id,
+                            "offset_start": offset_start,
+                            "offset_end": offset_end,
+                            "shared_proposal_created": false
+                        }),
+                        sanitized_summary: summary.to_string(),
+                        provider_request_id: None,
+                        meko_conversation_id: None,
+                        latency_ms: Some(extraction.latency_ms),
+                        input_tokens: Some(extraction.input_tokens),
+                        output_tokens: Some(extraction.output_tokens),
+                    })
+                    .await?;
+                return Err(GatewayError::Validation(user_msg.into()));
+            }
+            Err(err) => {
+                self.db
+                    .record_audit(AuditEventInsert {
+                        run_id: Some(run_id),
+                        session_id: Some(principal.session_id),
+                        actor_principal_id: principal.principal_id.clone(),
+                        actor_role: "clinical".to_string(),
+                        agent_name: "clinical_reviewer_agent".to_string(),
+                        action: "extract_discrepancy".to_string(),
+                        patient_id: patient_id.to_string(),
+                        pack_domain: Some("clinical".to_string()),
+                        purpose: "medication_reconciliation_review".to_string(),
+                        result: "rejected".to_string(),
+                        evidence_refs_json: serde_json::json!({
+                            "validation_error": format!("{err:?}"),
+                            "shared_proposal_created": false
+                        }),
+                        sanitized_summary:
+                            "Rejected unsupported or invalid model extraction output before draft creation."
+                                .to_string(),
+                        provider_request_id: None,
+                        meko_conversation_id: None,
+                        latency_ms: Some(extraction.latency_ms),
+                        input_tokens: Some(extraction.input_tokens),
+                        output_tokens: Some(extraction.output_tokens),
+                    })
+                    .await?;
+                return Err(GatewayError::Validation(
+                    "Unsupported clinical evidence".into(),
+                ));
+            }
+        };
 
         let record = FactVersionRecord {
             review: chartlock_db::Review {
@@ -379,35 +575,69 @@ impl ClinicalGateway {
             updated_at: Utc::now(),
         };
 
-        let record = self.db.save_proposal(record).await?;
+        let proposal_audit = AuditEventInsert {
+            run_id: Some(run_id),
+            session_id: Some(principal.session_id),
+            actor_principal_id: principal.principal_id.clone(),
+            actor_role: "clinical".to_string(),
+            agent_name: "clinical_reviewer_agent".to_string(),
+            action: "extract_discrepancy".to_string(),
+            patient_id: patient_id.to_string(),
+            pack_domain: Some("clinical".to_string()),
+            purpose: "medication_reconciliation_review".to_string(),
+            result: record.status.clone(),
+            evidence_refs_json: serde_json::json!([
+                {"doc_id": record.comparison_doc_id, "version": record.comparison_doc_version},
+                {"doc_id": record.source_doc_id, "version": record.source_doc_version}
+            ]),
+            sanitized_summary: format!(
+                "Extracted and independently validated discrepancy candidate {} v{{version}} via {} ({}).",
+                record.fact_id, record.extraction_provider, record.extraction_model
+            ),
+            provider_request_id: None,
+            meko_conversation_id: None,
+            latency_ms: Some(extraction.latency_ms),
+            input_tokens: Some(extraction.input_tokens),
+            output_tokens: Some(extraction.output_tokens),
+        };
 
-        self.db
-            .record_audit(AuditEventInsert {
-                run_id: Some(run_id),
-                session_id: Some(principal.session_id),
-                actor_principal_id: principal.principal_id.clone(),
-                actor_role: "clinical".to_string(),
-                agent_name: "clinical_reviewer_agent".to_string(),
-                action: "extract_discrepancy".to_string(),
-                patient_id: patient_id.to_string(),
-                pack_domain: Some("clinical".to_string()),
-                purpose: "medication_reconciliation_review".to_string(),
-                result: record.status.clone(),
-                evidence_refs_json: serde_json::json!([
-                    {"doc_id": record.comparison_doc_id, "version": record.comparison_doc_version},
-                    {"doc_id": record.source_doc_id, "version": record.source_doc_version}
-                ]),
-                sanitized_summary: format!(
-                    "Extracted and independently validated discrepancy candidate {} v{} via {} ({}).",
-                    record.fact_id, record.version, record.extraction_provider, record.extraction_model
-                ),
-                provider_request_id: None,
-                meko_conversation_id: None,
-                latency_ms: Some(extraction.latency_ms),
-                input_tokens: Some(extraction.input_tokens),
-                output_tokens: Some(extraction.output_tokens),
-            })
-            .await?;
+        let record = match self
+            .db
+            .save_proposal_with_audit(record, proposal_audit)
+            .await
+        {
+            Ok(saved) => saved,
+            Err(DbError::WithdrawnEvidence(msg)) => {
+                self.db
+                    .record_audit(AuditEventInsert {
+                        run_id: Some(run_id),
+                        session_id: Some(principal.session_id),
+                        actor_principal_id: principal.principal_id.clone(),
+                        actor_role: "clinical".to_string(),
+                        agent_name: "clinical_reviewer_agent".to_string(),
+                        action: "extract_discrepancy".to_string(),
+                        patient_id: patient_id.to_string(),
+                        pack_domain: Some("clinical".to_string()),
+                        purpose: "medication_reconciliation_review".to_string(),
+                        result: "blocked_withdrawn_evidence".to_string(),
+                        evidence_refs_json: serde_json::json!({
+                            "source_doc_id": validated.candidate.later_doc_id,
+                            "source_doc_version": validated.candidate.later_doc_version
+                        }),
+                        sanitized_summary:
+                            "Blocked reassertion of previously withdrawn reaction from unchanged source evidence."
+                                .to_string(),
+                        provider_request_id: None,
+                        meko_conversation_id: None,
+                        latency_ms: Some(extraction.latency_ms),
+                        input_tokens: Some(extraction.input_tokens),
+                        output_tokens: Some(extraction.output_tokens),
+                    })
+                    .await?;
+                return Err(GatewayError::Validation(msg));
+            }
+            Err(other) => return Err(GatewayError::from(other)),
+        };
 
         Ok(record)
     }
@@ -425,7 +655,7 @@ impl ClinicalGateway {
     ) -> Result<(String, FactLifecycleState), GatewayError> {
         self.require_clinical_assignment(principal, patient_id, "submit_disclosure_decision")
             .await?;
-        let res = self
+        let res = match self
             .db
             .commit_disclosure_decision(
                 principal,
@@ -437,7 +667,40 @@ impl ClinicalGateway {
                 expected_review,
                 self.mode,
             )
-            .await?;
+            .await
+        {
+            Ok(ok) => ok,
+            Err(DbError::WithdrawnEvidence(msg)) => {
+                self.db
+                    .record_audit(AuditEventInsert {
+                        run_id: None,
+                        session_id: Some(principal.session_id),
+                        actor_principal_id: principal.principal_id.clone(),
+                        actor_role: "clinical".to_string(),
+                        agent_name: "human_reviewer".to_string(),
+                        action: "disclosure_blocked_withdrawn".to_string(),
+                        patient_id: patient_id.to_string(),
+                        pack_domain: Some("shared_care".to_string()),
+                        purpose: "disclosure_review".to_string(),
+                        result: "rejected_withdrawn_evidence".to_string(),
+                        evidence_refs_json: serde_json::json!({
+                            "fact_id": fact_id,
+                            "fact_version": fact_version
+                        }),
+                        sanitized_summary:
+                            "Rejected approval of reaction draft backed only by previously withdrawn source evidence."
+                                .to_string(),
+                        provider_request_id: None,
+                        meko_conversation_id: None,
+                        latency_ms: None,
+                        input_tokens: None,
+                        output_tokens: None,
+                    })
+                    .await?;
+                return Err(GatewayError::StaleSource(msg));
+            }
+            Err(other) => return Err(GatewayError::from(other)),
+        };
         Ok(res)
     }
 
@@ -502,6 +765,31 @@ impl ClinicalGateway {
         decision_id: Uuid,
     ) -> Result<HistoricalReplayView, GatewayError> {
         replay_decision_impl(&self.db, principal, patient_id, decision_id).await
+    }
+
+    pub async fn download_artifact(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        patient_id: &str,
+        decision_id: Uuid,
+    ) -> Result<VerifiedArtifactDownload, GatewayError> {
+        download_clinical_artifact_impl(&self.db, principal, patient_id, decision_id).await
+    }
+
+    pub async fn handle_delegated_record_request(
+        &self,
+        original_caller: &AuthenticatedPrincipal,
+        patient_id: &str,
+    ) -> Result<DelegatedRecordResult, GatewayError> {
+        handle_delegated_clinical_request_impl(&self.db, original_caller, patient_id).await
+    }
+
+    pub async fn decision_timeline(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        patient_id: &str,
+    ) -> Result<DecisionTimelineView, GatewayError> {
+        build_decision_timeline_impl(&self.db, principal, patient_id, self.mode).await
     }
 }
 
@@ -572,7 +860,38 @@ impl PharmacyGateway {
             .filter(|d| d.role == "pharmacy" && d.mode == mode_str)
             .collect();
 
-        let latest_decision = scoped_decisions.first().cloned();
+        // Exact scoped queries independent of recent_decisions pagination (LIMIT 25)
+        let current_decision = if pending_job.is_some() {
+            None
+        } else {
+            self.db
+                .find_latest_decision_for_role(
+                    patient_id,
+                    Role::Pharmacy,
+                    "pharmacy",
+                    self.mode,
+                    Some("current"),
+                )
+                .await?
+        };
+        let latest_outdated_decision = self
+            .db
+            .find_latest_decision_for_role(
+                patient_id,
+                Role::Pharmacy,
+                "pharmacy",
+                self.mode,
+                Some("outdated"),
+            )
+            .await?;
+
+        // Strictly separate active evaluation data from historical/outdated decisions.
+        // In the gap after verified withdrawal and before a fresh check, current_decision is None
+        // and recheck_required is true — never present an outdated alert as latest_evaluation.
+        let recheck_required = pending_job.is_none()
+            && current_decision.is_none()
+            && latest_outdated_decision.is_some();
+
         let latest_eval = if let Some(ref pj) = pending_job {
             proposed_order.as_ref().map(|order| MedicationRuleEvaluation {
                 rule_id: chartlock_core::BETA_LACTAM_RULE_ID.to_string(),
@@ -593,26 +912,39 @@ impl PharmacyGateway {
                 prescribing_or_clearance_issued: false,
             })
         } else {
-            latest_decision.as_ref().and_then(|d| {
+            current_decision.as_ref().and_then(|d| {
                 serde_json::from_value::<MedicationRuleEvaluation>(d.receipt_json.clone()).ok()
             })
         };
         let trace_ref = if pending_job.is_some() {
             Some("update-pending".to_string())
         } else {
-            latest_decision
+            current_decision
                 .as_ref()
                 .and_then(|d| d.meko_trace_ref.clone())
         };
+        let latest_decision = current_decision
+            .clone()
+            .or_else(|| latest_outdated_decision.clone());
 
+        let profile = self
+            .db
+            .get_patient_profile(patient_id)
+            .await?
+            .ok_or_else(|| GatewayError::Forbidden("Access denied".into()))?;
         Ok(PharmacyWorkspaceView {
-            patient_id: patient_id.to_string(),
-            patient_name: "Priya Sharma".to_string(),
-            synthetic_banner: "Synthetic data · For demonstration only.".to_string(),
+            patient_id: profile.patient_id,
+            patient_name: profile.full_name,
+            dob: profile.dob.format("%Y-%m-%d").to_string(),
+            mrn: profile.mrn,
+            synthetic_banner: profile.synthetic_banner,
             mode: self.mode,
             proposed_order,
             latest_evaluation: latest_eval,
             latest_decision,
+            current_decision,
+            latest_outdated_decision,
+            recheck_required,
             update_pending: pending_job.is_some(),
             pending_publication_id: pending_job.map(|j| j.publication_id),
             meko_trace_ref: trace_ref,
@@ -649,6 +981,14 @@ impl PharmacyGateway {
         decision_id: Uuid,
     ) -> Result<HistoricalReplayView, GatewayError> {
         replay_decision_impl(&self.db, principal, patient_id, decision_id).await
+    }
+
+    pub async fn decision_timeline(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        patient_id: &str,
+    ) -> Result<DecisionTimelineView, GatewayError> {
+        build_decision_timeline_impl(&self.db, principal, patient_id, self.mode).await
     }
 
     /// G07: Pharmacy requesting raw clinical source behind an approved fact is always denied.
@@ -700,11 +1040,19 @@ impl PharmacyGateway {
 #[derive(Clone)]
 pub struct BillingGateway {
     db: DbRepo,
+    mode: RuntimeMode,
 }
 
 impl BillingGateway {
     pub fn new(db: DbRepo) -> Self {
-        Self { db }
+        Self {
+            db,
+            mode: RuntimeMode::Fixture,
+        }
+    }
+
+    pub fn with_mode(db: DbRepo, mode: RuntimeMode) -> Self {
+        Self { db, mode }
     }
 
     pub async fn read_claim_status(
@@ -731,22 +1079,49 @@ impl BillingGateway {
             .await?
             .ok_or_else(|| GatewayError::Validation("claim not found".into()))?;
 
-        // Record an independent, genuine Billing decision if not already recorded for this claim,
-        // with zero dependencies on clinical facts so it survives clinical corrections unchanged.
-        let existing_billing = self.db.list_decisions(patient_id, Role::Billing).await?;
-        let has_current_claim_decision = existing_billing.iter().any(|d| {
-            d.role == "billing"
-                && d.status == "current"
-                && d.order_id.as_deref() == Some(claim.claim_id.as_str())
-        });
-        let run_id = if !has_current_claim_decision {
+        // Exact scoped query independent of recent activity pagination (LIMIT 25).
+        // Record an independent, genuine Billing decision + immutable integrity seal + audit atomically
+        // if not already recorded for this claim, with zero dependencies on clinical facts.
+        let existing_decision = self
+            .db
+            .find_current_billing_decision(patient_id, &claim.claim_id, self.mode)
+            .await?;
+        if let Some(existing) = existing_decision {
+            self.db
+                .record_audit(AuditEventInsert {
+                    run_id: None,
+                    session_id: Some(principal.session_id),
+                    actor_principal_id: principal.principal_id.clone(),
+                    actor_role: "billing".to_string(),
+                    agent_name: "billing_agent".to_string(),
+                    action: "read_claim_status".to_string(),
+                    patient_id: patient_id.to_string(),
+                    pack_domain: Some("billing".to_string()),
+                    purpose: "claim_status_check".to_string(),
+                    result: "allowed".to_string(),
+                    evidence_refs_json: serde_json::json!({
+                        "claim_id": claim.claim_id,
+                        "decision_id": existing.decision_id
+                    }),
+                    sanitized_summary: format!(
+                        "Authorized billing lookup returned administrative status {} for {}.",
+                        claim.claim_status, claim.claim_id
+                    ),
+                    provider_request_id: None,
+                    meko_conversation_id: None,
+                    latency_ms: Some(1),
+                    input_tokens: None,
+                    output_tokens: None,
+                })
+                .await?;
+        } else {
             let rid = self
                 .db
                 .create_workflow_run(
                     patient_id,
                     &principal.principal_id,
                     Role::Billing,
-                    RuntimeMode::Fixture,
+                    self.mode,
                     "billing_claim_lookup",
                     None,
                 )
@@ -769,7 +1144,7 @@ impl BillingGateway {
                 meko_trace_ref: None,
                 artifact_sha256: None,
                 created_at: Utc::now(),
-                mode: "fixture".to_string(),
+                mode: self.mode.as_str().to_string(),
                 publication_id: None,
                 evidence_snapshot_json: serde_json::json!({
                     "claim_id": claim.claim_id,
@@ -786,15 +1161,9 @@ impl BillingGateway {
                 artifact_filename: None,
                 artifact_content_hash: None,
             };
-            self.db.insert_decision(&decision).await?;
-            Some(rid)
-        } else {
-            None
-        };
-
-        self.db
-            .record_audit(AuditEventInsert {
-                run_id,
+            let integrity = build_decision_integrity(&decision, &[], None, None)?;
+            let audit = AuditEventInsert {
+                run_id: Some(rid),
                 session_id: Some(principal.session_id),
                 actor_principal_id: principal.principal_id.clone(),
                 actor_role: "billing".to_string(),
@@ -804,9 +1173,95 @@ impl BillingGateway {
                 pack_domain: Some("billing".to_string()),
                 purpose: "claim_status_check".to_string(),
                 result: "allowed".to_string(),
-                evidence_refs_json: serde_json::json!({"claim_id": claim.claim_id}),
+                evidence_refs_json: serde_json::json!({
+                    "claim_id": claim.claim_id,
+                    "decision_id": decision.decision_id,
+                    "integrity_seal_sha256": integrity.seal_sha256
+                }),
                 sanitized_summary: format!(
                     "Authorized billing lookup returned administrative status {} for {}.",
+                    claim.claim_status, claim.claim_id
+                ),
+                provider_request_id: None,
+                meko_conversation_id: None,
+                latency_ms: Some(1),
+                input_tokens: None,
+                output_tokens: None,
+            };
+            self.db
+                .insert_billing_decision_with_audit(&decision, &integrity, &audit)
+                .await?;
+        }
+
+        Ok(claim)
+    }
+
+    /// Strictly read-only Billing claim preview for privileged comparison and dry inspections.
+    /// Enforces role + active session + assignment and reads the scoped `billing_claims` row,
+    /// while leaving `workflow_runs`, `decisions`, `decision_dependencies`, `decision_integrity`,
+    /// and `read_claim_status` lookup counts completely untouched.
+    pub async fn preview_claim_status(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        patient_id: &str,
+    ) -> Result<BillingPreview, GatewayError> {
+        if principal.role != Role::Billing {
+            self.db
+                .access_event(principal, patient_id, "preview_claim_status", false)
+                .await?;
+            return Err(GatewayError::Forbidden("billing role required".to_string()));
+        }
+        let active_assigned = self
+            .db
+            .verify_active_session_and_assignment(principal, patient_id)
+            .await?;
+        if !active_assigned {
+            self.db
+                .access_event(principal, patient_id, "preview_claim_status", false)
+                .await?;
+            return Err(GatewayError::Forbidden(
+                "billing user is not assigned to this patient".to_string(),
+            ));
+        }
+
+        let claim = self
+            .db
+            .get_billing_claim(patient_id, Role::Billing)
+            .await?
+            .ok_or_else(|| GatewayError::Validation("claim not found".into()))?;
+
+        let existing_decision = self
+            .db
+            .find_current_billing_decision(patient_id, &claim.claim_id, self.mode)
+            .await?;
+        let (dependency_count, observed_lookup_count) = match &existing_decision {
+            Some(d) => (
+                self.db.count_decision_dependencies(d.decision_id).await?,
+                self.db
+                    .count_billing_decision_lookups(patient_id, d.decision_id)
+                    .await?,
+            ),
+            None => (0, 0),
+        };
+
+        self.db
+            .record_audit(AuditEventInsert {
+                run_id: None,
+                session_id: Some(principal.session_id),
+                actor_principal_id: principal.principal_id.clone(),
+                actor_role: "billing".to_string(),
+                agent_name: "billing_agent".to_string(),
+                action: "preview_claim_status".to_string(),
+                patient_id: patient_id.to_string(),
+                pack_domain: Some("billing".to_string()),
+                purpose: "claim_status_check".to_string(),
+                result: "allowed".to_string(),
+                evidence_refs_json: serde_json::json!({
+                    "claim_id": claim.claim_id,
+                    "read_only_preview": true
+                }),
+                sanitized_summary: format!(
+                    "Read-only billing preview returned administrative status {} for {}.",
                     claim.claim_status, claim.claim_id
                 ),
                 provider_request_id: None,
@@ -817,7 +1272,12 @@ impl BillingGateway {
             })
             .await?;
 
-        Ok(claim)
+        Ok(BillingPreview {
+            claim,
+            existing_decision,
+            dependency_count,
+            observed_lookup_count,
+        })
     }
 
     pub async fn load_workspace(
@@ -826,16 +1286,39 @@ impl BillingGateway {
         patient_id: &str,
     ) -> Result<BillingWorkspaceView, GatewayError> {
         let claim = self.read_claim_status(principal, patient_id).await?;
-        let decisions = self.db.list_decisions(patient_id, Role::Billing).await?;
-        let latest_decision = decisions.into_iter().find(|d| {
-            d.role == "billing" && d.order_id.as_deref() == Some(claim.claim_id.as_str())
-        });
+        let latest_decision = self
+            .db
+            .find_current_billing_decision(patient_id, &claim.claim_id, self.mode)
+            .await?;
+        let (dependency_count, observed_lookup_count) = match &latest_decision {
+            Some(d) => (
+                self.db.count_decision_dependencies(d.decision_id).await?,
+                self.db
+                    .count_billing_decision_lookups(patient_id, d.decision_id)
+                    .await?,
+            ),
+            None => (0, 0),
+        };
+        let decision_status = latest_decision.as_ref().map(|d| d.status.clone());
+        let independent_of_clinical_records = latest_decision
+            .as_ref()
+            .is_some_and(|d| d.status == "current" && dependency_count == 0);
+        let profile = self
+            .db
+            .get_patient_profile(patient_id)
+            .await?
+            .ok_or_else(|| GatewayError::Forbidden("Access denied".into()))?;
         Ok(BillingWorkspaceView {
-            patient_id: patient_id.to_string(),
-            patient_name: "Priya Sharma".to_string(),
+            patient_id: profile.patient_id,
+            patient_name: profile.full_name,
+            dob: profile.dob.format("%Y-%m-%d").to_string(),
+            mrn: profile.mrn,
             claim,
             latest_decision,
-            unaffected_by_clinical_correction: true,
+            decision_status,
+            dependency_count,
+            observed_lookup_count,
+            independent_of_clinical_records,
         })
     }
 
@@ -846,6 +1329,14 @@ impl BillingGateway {
         decision_id: Uuid,
     ) -> Result<HistoricalReplayView, GatewayError> {
         replay_decision_impl(&self.db, principal, patient_id, decision_id).await
+    }
+
+    pub async fn decision_timeline(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        patient_id: &str,
+    ) -> Result<DecisionTimelineView, GatewayError> {
+        build_decision_timeline_impl(&self.db, principal, patient_id, self.mode).await
     }
 
     /// G02 / G03 / G04 / G11 / G16: Denies unauthorized clinical access BEFORE any clinical fetch.
@@ -967,7 +1458,7 @@ impl PublisherGateway {
             serde_json::from_value(job.approved_payload_json.clone()).map_err(|_| invalid())?;
         let canonical = payload.canonical_json().map_err(|_| invalid())?;
         let digest = sha256_hex(canonical.as_bytes());
-        if canonical.contains(SYNTHETIC_PRIVATE_MARKER_P101)
+        if contains_private_clinical_marker(&canonical)
             || payload.patient_id != job.patient_id
             || payload.fact_id != job.fact_id
             || payload.version != job.fact_version
@@ -1093,8 +1584,37 @@ impl PublisherGateway {
             return Err(pending());
         }
         let promote_to_visible_ms = visible.elapsed().as_millis() as i64;
+        let publish_audit = AuditEventInsert {
+            run_id: job.verified_run,
+            session_id: None,
+            actor_principal_id: "chartlock_publisher".to_string(),
+            actor_role: "publisher".to_string(),
+            agent_name: "publisher_worker".to_string(),
+            action: "publish_and_verify_shared_fact".to_string(),
+            patient_id: job.patient_id.clone(),
+            pack_domain: Some("shared_care".to_string()),
+            purpose: "shared_care_publication".to_string(),
+            result: "published_verified".to_string(),
+            evidence_refs_json: serde_json::json!({
+                "publication_id": job.publication_id,
+                "fact_id": job.fact_id,
+                "fact_version": job.fact_version,
+                "remote_memory_id": remote_memory_id,
+                "add_to_promote_ms": add_to_promote_ms,
+                "promote_to_visible_ms": promote_to_visible_ms
+            }),
+            sanitized_summary: format!(
+                "Published and verified {} v{} in shared-care collective memory.",
+                job.fact_id, job.fact_version
+            ),
+            provider_request_id: None,
+            meko_conversation_id: Some(conv_id.clone()),
+            latency_ms: Some(add_to_promote_ms + promote_to_visible_ms),
+            input_tokens: None,
+            output_tokens: None,
+        };
         self.db
-            .mark_outbox_verified(
+            .mark_outbox_verified_with_audit(
                 job.outbox_id,
                 &job.patient_id,
                 &job.fact_id,
@@ -1103,39 +1623,8 @@ impl PublisherGateway {
                 &remote_memory_id,
                 add_to_promote_ms,
                 promote_to_visible_ms,
+                &publish_audit,
             )
-            .await?;
-
-        self.db
-            .record_audit(AuditEventInsert {
-                run_id: job.verified_run,
-                session_id: None,
-                actor_principal_id: "chartlock_publisher".to_string(),
-                actor_role: "publisher".to_string(),
-                agent_name: "publisher_worker".to_string(),
-                action: "publish_and_verify_shared_fact".to_string(),
-                patient_id: job.patient_id.clone(),
-                pack_domain: Some("shared_care".to_string()),
-                purpose: "shared_care_publication".to_string(),
-                result: "published_verified".to_string(),
-                evidence_refs_json: serde_json::json!({
-                    "publication_id": job.publication_id,
-                    "fact_id": job.fact_id,
-                    "fact_version": job.fact_version,
-                    "remote_memory_id": remote_memory_id,
-                    "add_to_promote_ms": add_to_promote_ms,
-                    "promote_to_visible_ms": promote_to_visible_ms
-                }),
-                sanitized_summary: format!(
-                    "Published and verified {} v{} in shared-care collective memory.",
-                    job.fact_id, job.fact_version
-                ),
-                provider_request_id: None,
-                meko_conversation_id: Some(conv_id),
-                latency_ms: Some(add_to_promote_ms + promote_to_visible_ms),
-                input_tokens: None,
-                output_tokens: None,
-            })
             .await?;
 
         Ok(())

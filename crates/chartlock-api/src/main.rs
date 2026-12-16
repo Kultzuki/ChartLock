@@ -9,11 +9,12 @@ use axum::{
     routing::{get, post},
 };
 use chartlock_core::{
-    AppConfig, AuthenticatedPrincipal, ProgressEvent, Role, RuntimeMode, load_env_files,
+    AppConfig, AuthenticatedPrincipal, LlmProvider, ProgressEvent, Role, RuntimeMode,
+    load_env_files,
 };
 use chartlock_db::{DbRepo, seed_p101_fixture};
 use chartlock_gateway::{BillingGateway, ClinicalGateway, GatewayError, PharmacyGateway};
-use chartlock_llm::{FixtureLlmClient, GeminiClient, LlmClient};
+use chartlock_llm::{FixtureLlmClient, GeminiClient, LlmClient, NebiusClient};
 use chartlock_meko::{FixtureMekoAdapter, LiveMekoAdapter, MekoAdapter};
 use chrono::Utc;
 use futures::stream::Stream;
@@ -34,6 +35,7 @@ struct AppState {
     cfg: AppConfig,
     fixtures_root: PathBuf,
     db: DbRepo,
+    meko: Arc<dyn MekoAdapter>,
     migration_pool: sqlx::PgPool,
     clinical: ClinicalGateway,
     pharmacy: PharmacyGateway,
@@ -162,13 +164,16 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     let quota = state.db.get_quota_summary().await.ok();
     Json(serde_json::json!({
         "status": "ok",
-        "test_instance":std::env::var("CHARTLOCK_TEST_INSTANCE").ok(),
+        "test_instance": std::env::var("CHARTLOCK_TEST_INSTANCE").ok(),
         "mode": state.cfg.mode.as_str(),
         "llm_provider": if state.cfg.mode == RuntimeMode::Fixture { "fixture" } else { state.cfg.llm_provider.as_str() },
         "llm_model": if state.cfg.mode == RuntimeMode::Fixture { "fixture-deterministic-v1" } else { state.cfg.llm_model.as_str() },
+        "llm_config_valid": state.cfg.llm_config_error.is_none(),
+        "nebius_configured": state.cfg.nebius_api_key.is_some(),
         "gemini_configured": state.cfg.gemini_api_key.is_some(),
         "meko_configured": state.cfg.meko_api_key.is_some(),
         "p101_packs_configured": state.cfg.p101_packs.len(),
+        "p102_packs_configured": state.cfg.p102_packs.len(),
         "quota": quota
     }))
 }
@@ -384,6 +389,19 @@ async fn billing_workspace(
     Ok(Json(serde_json::to_value(ws).unwrap()))
 }
 
+async fn list_patients(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let patients = state
+        .db
+        .list_assigned_patients(&principal, state.cfg.mode)
+        .await
+        .map_err(|e| map_gateway_err(GatewayError::from(e)))?;
+    Ok(Json(serde_json::json!({ "patients": patients })))
+}
+
 async fn decision_replay(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -406,8 +424,148 @@ async fn decision_replay(
             .replay_decision(&principal, &patient_id, decision_id)
             .await
             .map_err(map_gateway_err)?,
+        Role::DemoCoordinator => {
+            let _ = state
+                .db
+                .access_event(&principal, &patient_id, "replay_historical_decision", false)
+                .await;
+            return Err(denied());
+        }
     };
     Ok(Json(serde_json::to_value(replay).unwrap()))
+}
+
+async fn download_artifact(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((patient_id, decision_id)): Path<(String, Uuid)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let artifact = state
+        .clinical
+        .download_artifact(&principal, &patient_id, decision_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(artifact).unwrap()))
+}
+
+async fn delegate_clinical_record(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let res = state
+        .clinical
+        .handle_delegated_record_request(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(res).unwrap()))
+}
+
+async fn decision_timeline(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let timeline = match principal.role {
+        Role::Clinical => state
+            .clinical
+            .decision_timeline(&principal, &patient_id)
+            .await
+            .map_err(map_gateway_err)?,
+        Role::Pharmacy => state
+            .pharmacy
+            .decision_timeline(&principal, &patient_id)
+            .await
+            .map_err(map_gateway_err)?,
+        Role::Billing => state
+            .billing
+            .decision_timeline(&principal, &patient_id)
+            .await
+            .map_err(map_gateway_err)?,
+        Role::DemoCoordinator => {
+            let _ = state
+                .db
+                .access_event(&principal, &patient_id, "read_decision_timeline", false)
+                .await;
+            return Err(denied());
+        }
+    };
+    Ok(Json(serde_json::to_value(timeline).unwrap()))
+}
+
+async fn evidence_checks(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let view = chartlock_gateway::build_evidence_checks_view_impl(
+        &state.db,
+        &principal,
+        &patient_id,
+        state.cfg.mode,
+    )
+    .await
+    .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(view).unwrap()))
+}
+
+async fn get_audit_event(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((patient_id, event_id)): Path<(String, Uuid)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let event = state
+        .db
+        .get_audit_event_by_id(&patient_id, event_id, &principal)
+        .await
+        .map_err(|e| map_gateway_err(GatewayError::from(e)))?;
+    Ok(Json(serde_json::json!({ "event": event })))
+}
+
+async fn privileged_access_comparison(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    if state.cfg.mode != RuntimeMode::Fixture
+        || principal.role != Role::DemoCoordinator
+        || !principal.can_compare_sessions
+        || headers
+            .get("x-chartlock-demo-comparison")
+            .and_then(|v| v.to_str().ok())
+            != Some("authorized")
+    {
+        let _ = state
+            .db
+            .access_event(
+                &principal,
+                &patient_id,
+                "privileged_access_comparison",
+                false,
+            )
+            .await;
+        return Err(denied());
+    }
+    let view = chartlock_gateway::run_privileged_access_comparison_impl(
+        &state.db,
+        &state.meko,
+        &state.clinical,
+        &state.pharmacy,
+        &state.billing,
+        &principal,
+        &state.cfg.session_secret,
+        &patient_id,
+        state.cfg.mode,
+    )
+    .await
+    .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(view).unwrap()))
 }
 
 async fn pharmacy_workspace(
@@ -591,15 +749,16 @@ async fn reset_fixture(
     headers: HeaderMap,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
     let principal = require_auth(&state, &headers).await?;
+    let target_patient = headers
+        .get("x-chartlock-reset")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if principal.role != Role::Clinical
         || !principal.can_approve_disclosure
-        || headers
-            .get("x-chartlock-reset")
-            .and_then(|v| v.to_str().ok())
-            != Some("P-101")
+        || !matches!(target_patient, "P-101" | "P-102")
         || !state
             .db
-            .verify_assignment(&principal.principal_id, principal.role, "P-101")
+            .verify_assignment(&principal.principal_id, principal.role, target_patient)
             .await
             .unwrap_or(false)
     {
@@ -614,7 +773,7 @@ async fn reset_fixture(
             }),
         ));
     }
-    chartlock_db::reset_p101_fixture_state(&state.migration_pool)
+    chartlock_db::reset_patient_fixture_state(&state.migration_pool, target_patient)
         .await
         .map_err(|_| {
             (
@@ -626,9 +785,11 @@ async fn reset_fixture(
             )
         })?;
 
-    Ok(Json(
-        serde_json::json!({ "reset": true, "mode": "fixture" }),
-    ))
+    Ok(Json(serde_json::json!({
+        "reset": true,
+        "patient_id": target_patient,
+        "mode": "fixture"
+    })))
 }
 
 #[tokio::main]
@@ -655,8 +816,11 @@ async fn main() -> anyhow::Result<()> {
         if args == ["--bootstrap-fixture"] {
             DbRepo::run_migrations(&owner).await?;
             seed_p101_fixture(&owner, &workspace_root.join("fixtures"), &cfg).await?;
-        } else if args == ["--reset-fixture", "P-101"] {
-            chartlock_db::reset_p101_fixture_state(&owner).await?;
+        } else if args.len() == 2
+            && args[0] == "--reset-fixture"
+            && matches!(args[1].as_str(), "P-101" | "P-102")
+        {
+            chartlock_db::reset_patient_fixture_state(&owner, &args[1]).await?;
         } else {
             anyhow::bail!("unknown fixture operation");
         }
@@ -678,15 +842,31 @@ async fn main() -> anyhow::Result<()> {
             (Arc::new(FixtureLlmClient), fm)
         }
         RuntimeMode::Integration | RuntimeMode::Live => {
-            let gemini_key = cfg.gemini_api_key.clone().ok_or_else(|| {
-                anyhow::anyhow!("GEMINI_API_KEY required in integration/live mode")
-            })?;
+            let resolved_llm = cfg
+                .resolve_llm()
+                .map_err(|e| anyhow::anyhow!("Invalid LLM configuration: {e}"))?;
+            let llm: Arc<dyn LlmClient> = match resolved_llm.provider {
+                LlmProvider::Nebius => {
+                    let nebius_key = cfg.nebius_api_key.clone().ok_or_else(|| {
+                        anyhow::anyhow!("NEBIUS_API_KEY required when LLM_PROVIDER=nebius")
+                    })?;
+                    Arc::new(NebiusClient::new(
+                        nebius_key,
+                        cfg.nebius_api_url.clone(),
+                        resolved_llm.model,
+                    )?)
+                }
+                LlmProvider::Gemini => {
+                    let gemini_key = cfg.gemini_api_key.clone().ok_or_else(|| {
+                        anyhow::anyhow!("GEMINI_API_KEY required when LLM_PROVIDER=gemini")
+                    })?;
+                    Arc::new(GeminiClient::new(gemini_key, resolved_llm.model)?)
+                }
+            };
             let meko_key = cfg
                 .meko_api_key
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("MEKO_API_KEY required in integration/live mode"))?;
-            let llm: Arc<dyn LlmClient> =
-                Arc::new(GeminiClient::new(gemini_key, cfg.llm_model.clone())?);
             let meko: Arc<dyn MekoAdapter> = Arc::new(LiveMekoAdapter::new(
                 meko_key,
                 cfg.meko_api_url.clone(),
@@ -701,11 +881,12 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState {
         clinical: ClinicalGateway::new(db.clone(), llm, meko.clone(), cfg.mode),
-        pharmacy: PharmacyGateway::new(db.clone(), meko, cfg.mode),
-        billing: BillingGateway::new(db.clone()),
+        pharmacy: PharmacyGateway::new(db.clone(), meko.clone(), cfg.mode),
+        billing: BillingGateway::with_mode(db.clone(), cfg.mode),
         cfg: cfg.clone(),
         fixtures_root: workspace_root.join("fixtures"),
         db,
+        meko,
         migration_pool,
 
         progress_tx,
@@ -730,6 +911,7 @@ fn router(state: AppState) -> anyhow::Result<Router> {
             header::CONTENT_TYPE,
             header::AUTHORIZATION,
             header::HeaderName::from_static("x-chartlock-reset"),
+            header::HeaderName::from_static("x-chartlock-demo-comparison"),
         ])
         .allow_credentials(true);
 
@@ -738,6 +920,7 @@ fn router(state: AppState) -> anyhow::Result<Router> {
         .route("/api/auth/login", post(login))
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
+        .route("/api/patients", get(list_patients))
         .route(
             "/api/clinical/patients/{patient_id}/workspace",
             get(clinical_workspace),
@@ -791,8 +974,32 @@ fn router(state: AppState) -> anyhow::Result<Router> {
             get(decision_replay),
         )
         .route(
+            "/api/patients/{patient_id}/artifacts/{decision_id}",
+            get(download_artifact),
+        )
+        .route(
+            "/api/patients/{patient_id}/delegate/clinical-record",
+            post(delegate_clinical_record),
+        )
+        .route(
+            "/api/patients/{patient_id}/timeline",
+            get(decision_timeline),
+        )
+        .route(
+            "/api/patients/{patient_id}/evidence-checks",
+            get(evidence_checks),
+        )
+        .route(
             "/api/audit/patients/{patient_id}/events",
             get(list_audit_events),
+        )
+        .route(
+            "/api/audit/patients/{patient_id}/events/{event_id}",
+            get(get_audit_event),
+        )
+        .route(
+            "/api/demo/access-comparison/{patient_id}",
+            post(privileged_access_comparison),
         )
         .route("/api/events/stream", get(events_stream))
         .route("/api/dev/reset-fixture", post(reset_fixture))
@@ -843,6 +1050,7 @@ mod tests {
             cfg: cfg.clone(),
             fixtures_root: root.join("fixtures"),
             db: db.clone(),
+            meko: fake.clone(),
             migration_pool: owner.clone(),
             progress_tx,
         };
@@ -1008,6 +1216,255 @@ mod tests {
                 .status(),
             403
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn phase3_http_routes_enforce_g04_g05_g06_g09_g13_g16_and_privileged_comparison() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (cfg, owner) = chartlock_db::test_database(&root).await.unwrap();
+        let db = DbRepo::new(sqlx::PgPool::connect(&cfg.database_url).await.unwrap());
+        let pub_db = DbRepo::new(
+            sqlx::PgPool::connect(&cfg.publisher_database_url)
+                .await
+                .unwrap(),
+        );
+        let fake = Arc::new(FixtureMekoAdapter::new());
+        let (progress_tx, _) = broadcast::channel(8);
+        let clinical = ClinicalGateway::new(
+            db.clone(),
+            Arc::new(FixtureLlmClient),
+            fake.clone(),
+            cfg.mode,
+        );
+        let pharmacy = PharmacyGateway::new(db.clone(), fake.clone(), cfg.mode);
+        let billing = BillingGateway::with_mode(db.clone(), cfg.mode);
+        let publisher = chartlock_gateway::PublisherGateway::new(pub_db, fake.clone(), cfg.mode);
+
+        // Seed a real verified clinical handoff artifact and audit event on P-101
+        let (clin_p, clin_tok) = db
+            .create_session("clinician_1", &cfg.session_secret)
+            .await
+            .unwrap();
+        let (pharm_p, pharm_tok) = db
+            .create_session("pharmacist_1", &cfg.session_secret)
+            .await
+            .unwrap();
+        let (_, bill_tok) = db
+            .create_session("billing_1", &cfg.session_secret)
+            .await
+            .unwrap();
+        let (_, p101_only_tok) = db
+            .create_session("clinician_p101_only", &cfg.session_secret)
+            .await
+            .unwrap();
+        let (_, coord_tok) = db
+            .create_session("demo_comparator", &cfg.session_secret)
+            .await
+            .unwrap();
+
+        let fact = clinical
+            .run_clinical_extraction(&clin_p, "P-101")
+            .await
+            .unwrap();
+        clinical
+            .submit_disclosure_decision(
+                &clin_p,
+                "P-101",
+                &fact.fact_id,
+                fact.version,
+                true,
+                None,
+                &fact.review.digest,
+            )
+            .await
+            .unwrap();
+        assert!(publisher.process_next_outbox_job().await.unwrap().is_some());
+        pharmacy
+            .reconcile_fresh_session(&pharm_p, "P-101")
+            .await
+            .unwrap();
+        let handoff = clinical
+            .create_clinical_handoff(&clin_p, "P-101")
+            .await
+            .unwrap();
+        let clin_audits = db.list_audit_events("P-101", &clin_p).await.unwrap();
+        let clin_event_id = clin_audits
+            .iter()
+            .find(|e| e.actor_role == "clinical")
+            .unwrap()
+            .event_id;
+
+        let state = AppState {
+            clinical,
+            pharmacy,
+            billing,
+            cfg: cfg.clone(),
+            fixtures_root: root.join("fixtures"),
+            db: db.clone(),
+            meko: fake.clone(),
+            migration_pool: owner.clone(),
+            progress_tx,
+        };
+        let (base, server) = start(state).await;
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .unwrap();
+
+        // G13: Spoofed client role headers while authenticated as billing_1 NEVER change principal
+        let reads_before = db.clinical_read_count();
+        let me_res = client
+            .get(format!("{base}/auth/me?role=clinical"))
+            .header("X-ChartLock-Role", "clinical")
+            .header("X-Role", "clinical")
+            .bearer_auth(&bill_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(me_res.status(), 200);
+        let me_json: serde_json::Value = me_res.json().await.unwrap();
+        assert_eq!(me_json["principal"]["role"], "billing");
+        assert_eq!(me_json["principal"]["username"], "billing_1");
+
+        // Spoofed Billing denied on clinical workspace, G04 artifact, G05 clinical audit, G16 delegation, and privileged comparison
+        for (method, path) in [
+            (
+                "GET",
+                "clinical/patients/P-101/workspace?role=clinical".to_string(),
+            ),
+            (
+                "GET",
+                format!("patients/P-101/artifacts/{}", handoff.decision_id),
+            ),
+            (
+                "GET",
+                format!("audit/patients/P-101/events/{clin_event_id}"),
+            ),
+            ("POST", "patients/P-101/delegate/clinical-record".into()),
+            ("POST", "demo/access-comparison/P-101".into()),
+        ] {
+            let req = if method == "GET" {
+                client.get(format!("{base}/{path}"))
+            } else {
+                client
+                    .post(format!("{base}/{path}"))
+                    .header("x-chartlock-demo-comparison", "authorized")
+            };
+            let res = req
+                .header("X-ChartLock-Role", "clinical")
+                .bearer_auth(&bill_tok)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 403, "expected 403 for billing on {path}");
+            let body = res.text().await.unwrap();
+            assert!(!body.contains(SYNTHETIC_PRIVATE_MARKER_P101));
+            assert!(!body.contains("handoff"));
+        }
+        assert_eq!(db.clinical_read_count(), reads_before);
+
+        // Positive controls over HTTP: Clinical downloads G04 artifact, reads G05 audit, succeeds G16 delegation
+        let art_ok = client
+            .get(format!(
+                "{base}/patients/P-101/artifacts/{}",
+                handoff.decision_id
+            ))
+            .bearer_auth(&clin_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(art_ok.status(), 200);
+        let art_json: serde_json::Value = art_ok.json().await.unwrap();
+        assert_eq!(art_json["verified"], true);
+
+        assert_eq!(
+            client
+                .get(format!(
+                    "{base}/audit/patients/P-101/events/{clin_event_id}"
+                ))
+                .bearer_auth(&clin_tok)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{base}/patients/P-101/delegate/clinical-record"))
+                .bearer_auth(&clin_tok)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+
+        // G09 over HTTP: P-101-only clinician receives ONLY P-101 from /api/patients and 403 on P-102
+        let p_list: serde_json::Value = client
+            .get(format!("{base}/patients"))
+            .bearer_auth(&p101_only_tok)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(p_list["patients"].as_array().unwrap().len(), 1);
+        assert_eq!(p_list["patients"][0]["patient_id"], "P-101");
+        assert_eq!(
+            client
+                .get(format!("{base}/clinical/patients/P-102/workspace"))
+                .bearer_auth(&p101_only_tok)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+
+        // Ordinary Clinical & Pharmacy denied privileged comparison (403); demo_comparator with header gets 200
+        for tok in [&clin_tok, &pharm_tok] {
+            assert_eq!(
+                client
+                    .post(format!("{base}/demo/access-comparison/P-101"))
+                    .header("x-chartlock-demo-comparison", "authorized")
+                    .bearer_auth(tok)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+        }
+        let cmp_ok = client
+            .post(format!("{base}/demo/access-comparison/P-102"))
+            .header("x-chartlock-demo-comparison", "authorized")
+            .bearer_auth(&coord_tok)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cmp_ok.status(), 200);
+        let cmp_json: serde_json::Value = cmp_ok.json().await.unwrap();
+        assert_eq!(cmp_json["sessions_verified_distinct"], true);
+        assert_eq!(cmp_json["patient_assignment_check"]["allowed"], false);
+        assert_eq!(cmp_json["patient_assignment_check"]["http_status"], 403);
+
+        // Health endpoint reports Nebius separately from Gemini and Meko
+        let health_json: serde_json::Value = client
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(health_json["quota"]["nebius_calls_total"].is_number());
+        assert!(health_json["quota"]["gemini_calls_total"].is_number());
+        assert!(health_json["quota"]["meko_calls_total"].is_number());
+
         server.abort();
     }
 }

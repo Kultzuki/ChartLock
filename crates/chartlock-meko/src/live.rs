@@ -50,6 +50,7 @@ impl LiveMekoAdapter {
 
     fn consume_budget(&self) -> Result<(), MekoError> {
         let prev = self.calls.fetch_add(1, Ordering::SeqCst);
+        chartlock_core::record_scoped_meko_call();
         if prev >= self.budget {
             self.calls.fetch_sub(1, Ordering::SeqCst);
             return Err(MekoError::BudgetExceeded {

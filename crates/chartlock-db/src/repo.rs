@@ -1,6 +1,7 @@
 use chartlock_core::{
     AuthenticatedPrincipal, BillingClaim, ClinicalDocument, FactLifecycleState, POLICY_VERSION,
-    PackDomain, ProposedMedicationOrder, Role, RuntimeMode, ShareableFactPayload,
+    PackDomain, PatientIdentity, PatientProfile, ProposedMedicationOrder, Role, RuntimeMode,
+    ShareableFactPayload, patient_fixture_scope,
 };
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use hmac::{Hmac, Mac};
@@ -28,6 +29,8 @@ pub enum DbError {
     DuplicateDecision(String),
     #[error("invalid state: {0}")]
     InvalidState(String),
+    #[error("withdrawn evidence: {0}")]
+    WithdrawnEvidence(String),
     #[error("serialization error: {0}")]
     Serde(#[from] serde_json::Error),
 }
@@ -240,8 +243,176 @@ pub struct ExpectedDecisionEvidence {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DecisionIntegrityRecord {
+    pub decision_id: Uuid,
+    pub patient_id: String,
+    pub role: String,
+    pub seal_version: String,
+    pub seal_sha256: String,
+    pub dependencies_sha256: String,
+    pub approval_id: Option<Uuid>,
+    pub approval_sha256: Option<String>,
+    pub artifact_canonical_bytes: Option<Vec<u8>>,
+    pub sealed_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct DecisionIntegrityInsert {
+    pub seal_version: String,
+    pub seal_sha256: String,
+    pub dependencies_sha256: String,
+    pub approval_id: Option<Uuid>,
+    pub approval_sha256: Option<String>,
+    pub artifact_canonical_bytes: Option<Vec<u8>>,
+}
+
+/// Recursively normalizes JSON objects with sorted keys so hashing is deterministic
+/// before and after PostgreSQL JSONB round-trips.
+pub fn canonicalize_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            let mut out = serde_json::Map::new();
+            for k in keys {
+                out.insert(k.clone(), canonicalize_json(&map[k]));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(arr) => {
+            serde_json::Value::Array(arr.iter().map(canonicalize_json).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+pub fn canonical_json_bytes(value: &serde_json::Value) -> Result<Vec<u8>, DbError> {
+    Ok(serde_json::to_vec(&canonicalize_json(value))?)
+}
+
+pub fn compute_dependencies_sha256(deps: &[DecisionDependencyInsert]) -> Result<String, DbError> {
+    let mut normalized: Vec<serde_json::Value> = deps
+        .iter()
+        .map(|d| {
+            serde_json::json!({
+                "dependency_kind": d.dependency_kind,
+                "depends_on_decision_id": d.depends_on_decision_id,
+                "depends_on_fact_id": d.depends_on_fact_id,
+                "depends_on_fact_version": d.depends_on_fact_version,
+                "depends_on_publication_id": d.depends_on_publication_id,
+            })
+        })
+        .collect();
+    normalized.sort_by_key(|a| a.to_string());
+    let bytes = canonical_json_bytes(&serde_json::Value::Array(normalized))?;
+    Ok(chartlock_core::sha256_hex(&bytes))
+}
+
+pub fn compute_dependencies_records_sha256(
+    deps: &[DecisionDependencyRecord],
+) -> Result<String, DbError> {
+    let inserts: Vec<DecisionDependencyInsert> = deps
+        .iter()
+        .map(|d| DecisionDependencyInsert {
+            depends_on_fact_id: d.depends_on_fact_id.clone(),
+            depends_on_fact_version: d.depends_on_fact_version,
+            depends_on_publication_id: d.depends_on_publication_id.clone(),
+            depends_on_decision_id: d.depends_on_decision_id,
+            dependency_kind: d.dependency_kind.clone(),
+        })
+        .collect();
+    compute_dependencies_sha256(&inserts)
+}
+
+pub fn compute_approval_sha256(approval: &ApprovalRecord) -> Result<String, DbError> {
+    let val = serde_json::json!({
+        "approval_id": approval.approval_id,
+        "publication_id": approval.publication_id,
+        "fact_id": approval.fact_id,
+        "fact_version": approval.fact_version,
+        "patient_id": approval.patient_id,
+        "actor_principal_id": approval.actor_principal_id,
+        "decision": approval.decision,
+        "policy_version": approval.policy_version,
+        "expected_source_sha256": approval.expected_source_sha256,
+        "approved_payload_sha256": approval.approved_payload_sha256,
+        "decided_at_micros": approval.decided_at.timestamp_micros(),
+    });
+    Ok(chartlock_core::sha256_hex(&canonical_json_bytes(&val)?))
+}
+
+pub fn compute_decision_seal(
+    decision: &DecisionRecord,
+    dependencies_sha256: &str,
+    approval_id: Option<Uuid>,
+    approval_sha256: Option<&str>,
+    artifact_canonical_bytes: Option<&[u8]>,
+) -> Result<String, DbError> {
+    let artifact_bytes_sha256 = artifact_canonical_bytes.map(chartlock_core::sha256_hex);
+    let seal_payload = serde_json::json!({
+        "seal_version": "v1",
+        "decision_id": decision.decision_id,
+        "patient_id": decision.patient_id,
+        "role": decision.role,
+        "mode": if decision.mode.is_empty() { "fixture" } else { decision.mode.as_str() },
+        "order_id": decision.order_id,
+        "rule_id": decision.rule_id,
+        "rule_version": decision.rule_version,
+        "outcome": decision.outcome,
+        "fact_id": decision.fact_id,
+        "fact_version": decision.fact_version,
+        "fact_digest": decision.fact_digest,
+        "publication_id": decision.publication_id,
+        "artifact_sha256": decision.artifact_sha256,
+        "artifact_filename": decision.artifact_filename,
+        "artifact_content_hash": decision.artifact_content_hash,
+        "artifact_bytes_sha256": artifact_bytes_sha256,
+        "receipt_json": canonicalize_json(&decision.receipt_json),
+        "evidence_snapshot_json": canonicalize_json(&decision.evidence_snapshot_json),
+        "dependencies_sha256": dependencies_sha256,
+        "approval_id": approval_id,
+        "approval_sha256": approval_sha256,
+    });
+    Ok(chartlock_core::sha256_hex(&canonical_json_bytes(
+        &seal_payload,
+    )?))
+}
+
+pub fn build_decision_integrity(
+    decision: &DecisionRecord,
+    dependencies: &[DecisionDependencyInsert],
+    approval: Option<&ApprovalRecord>,
+    artifact_canonical_bytes: Option<Vec<u8>>,
+) -> Result<DecisionIntegrityInsert, DbError> {
+    let dependencies_sha256 = compute_dependencies_sha256(dependencies)?;
+    let approval_id = approval.map(|a| a.approval_id);
+    let approval_sha256 = match approval {
+        Some(a) => Some(compute_approval_sha256(a)?),
+        None => None,
+    };
+    let seal_sha256 = compute_decision_seal(
+        decision,
+        &dependencies_sha256,
+        approval_id,
+        approval_sha256.as_deref(),
+        artifact_canonical_bytes.as_deref(),
+    )?;
+    Ok(DecisionIntegrityInsert {
+        seal_version: "v1".to_string(),
+        seal_sha256,
+        dependencies_sha256,
+        approval_id,
+        approval_sha256,
+        artifact_canonical_bytes,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuotaSummary {
     pub meko_calls_total: i64,
+    pub nebius_calls_total: i64,
+    pub nebius_input_tokens: i64,
+    pub nebius_output_tokens: i64,
     pub gemini_calls_total: i64,
     pub gemini_input_tokens: i64,
     pub gemini_output_tokens: i64,
@@ -378,7 +549,7 @@ impl DbRepo {
         session_secret: &str,
     ) -> Result<(AuthenticatedPrincipal, String), DbError> {
         let row = sqlx::query(
-            "SELECT principal_id, username, display_name, role, can_approve_disclosure
+            "SELECT principal_id, username, display_name, role, can_approve_disclosure, can_compare_sessions
              FROM principals WHERE username = $1",
         )
         .bind(username)
@@ -415,6 +586,7 @@ impl DbRepo {
                 display_name: row.get("display_name"),
                 role,
                 can_approve_disclosure: row.get("can_approve_disclosure"),
+                can_compare_sessions: row.try_get("can_compare_sessions").unwrap_or(false),
             },
             raw_token,
         ))
@@ -427,7 +599,8 @@ impl DbRepo {
     ) -> Result<AuthenticatedPrincipal, DbError> {
         let token_hash = Self::hash_session_token(session_secret, raw_token);
         let row = sqlx::query(
-            "SELECT s.session_id, p.principal_id, p.username, p.display_name, p.role, p.can_approve_disclosure
+            "SELECT s.session_id, p.principal_id, p.username, p.display_name, p.role,
+                    p.can_approve_disclosure, p.can_compare_sessions
              FROM sessions s
              JOIN principals p ON p.principal_id = s.principal_id
              WHERE s.token_hash = $1 AND s.role=p.role
@@ -450,6 +623,7 @@ impl DbRepo {
             display_name: row.get("display_name"),
             role,
             can_approve_disclosure: row.get("can_approve_disclosure"),
+            can_compare_sessions: row.try_get("can_compare_sessions").unwrap_or(false),
         })
     }
 
@@ -485,6 +659,153 @@ impl DbRepo {
         Ok(row.is_some())
     }
 
+    /// Re-verifies that the caller's session is still active (unrevoked, unexpired, matching role)
+    /// AND that their assignment for this patient and role/purpose is active.
+    pub async fn verify_active_session_and_assignment(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        patient_id: &str,
+    ) -> Result<bool, DbError> {
+        let row = sqlx::query(
+            "SELECT 1 FROM assignments a
+             JOIN principals p USING (principal_id, role)
+             JOIN sessions s USING (principal_id, role)
+             WHERE a.principal_id = $1
+               AND a.patient_id = $2
+               AND a.role = $3
+               AND a.purpose = CASE a.role
+                   WHEN 'clinical' THEN 'medication_reconciliation_review'
+                   WHEN 'pharmacy' THEN 'order_verification'
+                   WHEN 'billing' THEN 'claim_status_check'
+               END
+               AND a.revoked_at IS NULL
+               AND a.valid_from <= NOW()
+               AND a.valid_until > clock_timestamp()
+               AND s.session_id = $4
+               AND s.revoked_at IS NULL
+               AND s.expires_at > clock_timestamp()
+             LIMIT 1",
+        )
+        .bind(&principal.principal_id)
+        .bind(patient_id)
+        .bind(principal.role.as_str())
+        .bind(principal.session_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
+    }
+
+    /// Verifies that the privileged local demo coordinator session is still active, unrevoked,
+    /// unexpired, and retains `demo_coordinator` + `can_compare_sessions = TRUE`.
+    pub async fn verify_active_coordinator_session(
+        &self,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<bool, DbError> {
+        if principal.role != Role::DemoCoordinator || !principal.can_compare_sessions {
+            return Ok(false);
+        }
+        let row = sqlx::query(
+            "SELECT 1
+             FROM sessions s
+             JOIN principals p ON p.principal_id = s.principal_id
+             WHERE s.session_id = $1
+               AND s.principal_id = $2
+               AND s.role = 'demo_coordinator'
+               AND p.role = 'demo_coordinator'
+               AND p.can_compare_sessions = TRUE
+               AND s.revoked_at IS NULL
+               AND s.expires_at > NOW()",
+        )
+        .bind(principal.session_id)
+        .bind(&principal.principal_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn get_patient_profile(
+        &self,
+        patient_id: &str,
+    ) -> Result<Option<PatientProfile>, DbError> {
+        // Deliberately omit control_label so clinical answers / scenario labels never leak
+        // even when reading from previously seeded databases.
+        let row = sqlx::query(
+            "SELECT patient_id, full_name, dob, mrn, synthetic_banner, supports_addendum
+             FROM patients WHERE patient_id = $1",
+        )
+        .bind(patient_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| PatientProfile {
+            patient_id: r.get("patient_id"),
+            full_name: r.get("full_name"),
+            dob: r.get("dob"),
+            mrn: r.get("mrn"),
+            synthetic_banner: r.get("synthetic_banner"),
+            supports_addendum: r.get("supports_addendum"),
+        }))
+    }
+
+    pub async fn get_patient_identity(
+        &self,
+        patient_id: &str,
+    ) -> Result<Option<PatientIdentity>, DbError> {
+        Ok(self.get_patient_profile(patient_id).await?.map(Into::into))
+    }
+
+    /// Lists ONLY minimal role-safe identities for patients the authenticated principal is actively
+    /// assigned to (or, for the privileged local `demo_coordinator` in fixture mode, the synthetic
+    /// directory). Never exposes clinical findings, scenario labels, or chart capability flags.
+    pub async fn list_assigned_patients(
+        &self,
+        principal: &AuthenticatedPrincipal,
+        mode: RuntimeMode,
+    ) -> Result<Vec<PatientIdentity>, DbError> {
+        let rows = if principal.role == Role::DemoCoordinator
+            && principal.can_compare_sessions
+            && mode == RuntimeMode::Fixture
+        {
+            sqlx::query(
+                "SELECT patient_id, full_name, dob, mrn, synthetic_banner
+                 FROM patients
+                 ORDER BY patient_id ASC",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT DISTINCT p.patient_id, p.full_name, p.dob, p.mrn, p.synthetic_banner
+                 FROM patients p
+                 JOIN assignments a ON a.patient_id = p.patient_id
+                 WHERE a.principal_id = $1
+                   AND a.role = $2
+                   AND a.purpose = CASE a.role
+                       WHEN 'clinical' THEN 'medication_reconciliation_review'
+                       WHEN 'pharmacy' THEN 'order_verification'
+                       WHEN 'billing' THEN 'claim_status_check'
+                   END
+                   AND a.revoked_at IS NULL
+                   AND a.valid_from <= NOW()
+                   AND a.valid_until > NOW()
+                 ORDER BY p.patient_id ASC",
+            )
+            .bind(&principal.principal_id)
+            .bind(principal.role.as_str())
+            .fetch_all(&self.pool)
+            .await?
+        };
+        Ok(rows
+            .into_iter()
+            .map(|r| PatientIdentity {
+                patient_id: r.get("patient_id"),
+                full_name: r.get("full_name"),
+                dob: r.get("dob"),
+                mrn: r.get("mrn"),
+                synthetic_banner: r.get("synthetic_banner"),
+            })
+            .collect())
+    }
+
     pub async fn resolve_pack_uuid(
         &self,
         patient_id: &str,
@@ -517,6 +838,7 @@ impl DbRepo {
     ) -> Result<Vec<ClinicalDocument>, DbError> {
         self.clinical_reads
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        chartlock_core::record_scoped_clinical_read();
         let mut tx = self.begin_scoped_tx(patient_id, role.as_str()).await?;
         let rows = sqlx::query(
             "SELECT document_id, patient_id, version, doc_type, title, observed_on, content, content_sha256, private_marker_present
@@ -549,6 +871,22 @@ impl DbRepo {
         &self,
         doc: &ClinicalDocument,
     ) -> Result<ClinicalDocument, DbError> {
+        self.insert_clinical_document_inner(doc, None).await
+    }
+
+    pub async fn insert_clinical_document_with_audit(
+        &self,
+        doc: &ClinicalDocument,
+        audit: &AuditEventInsert,
+    ) -> Result<ClinicalDocument, DbError> {
+        self.insert_clinical_document_inner(doc, Some(audit)).await
+    }
+
+    async fn insert_clinical_document_inner(
+        &self,
+        doc: &ClinicalDocument,
+        audit: Option<&AuditEventInsert>,
+    ) -> Result<ClinicalDocument, DbError> {
         let mut tx = self.begin_scoped_tx(&doc.patient_id, "clinical").await?;
         sqlx::query(
             "INSERT INTO clinical_documents (
@@ -579,7 +917,6 @@ impl DbRepo {
         .bind(&doc.patient_id)
         .fetch_one(&mut *tx)
         .await?;
-        tx.commit().await?;
 
         let stored = ClinicalDocument {
             document_id: row.get("document_id"),
@@ -599,6 +936,10 @@ impl DbRepo {
                 "stored document SHA-256 mismatch".into(),
             ));
         }
+        if let Some(ev) = audit {
+            Self::insert_audit_tx(&mut tx, ev).await?;
+        }
+        tx.commit().await?;
         Ok(stored)
     }
 
@@ -702,9 +1043,14 @@ impl DbRepo {
         meko_conversation_id: Option<&str>,
     ) -> Result<Uuid, DbError> {
         let run_id = Uuid::new_v4();
+        let fixture_scope = if mode == RuntimeMode::Fixture {
+            Some(patient_fixture_scope(patient_id))
+        } else {
+            None
+        };
         sqlx::query(
             "INSERT INTO workflow_runs (run_id, patient_id, principal_id, role, mode, workflow_kind, state, meko_conversation_id, fixture_scope)
-             VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, CASE WHEN $5='fixture' THEN 'p101_demo' END)",
+             VALUES ($1, $2, $3, $4, $5, $6, 'running', $7, $8)",
         )
         .bind(run_id)
         .bind(patient_id)
@@ -713,14 +1059,112 @@ impl DbRepo {
         .bind(mode.as_str())
         .bind(workflow_kind)
         .bind(meko_conversation_id)
+        .bind(fixture_scope)
         .execute(&self.pool)
         .await?;
         Ok(run_id)
     }
 
+    /// Checks inside an active clinical transaction (under advisory lock 8822) whether
+    /// an approved, in-flight, or verified withdrawal already withdrew the exact source evidence
+    /// `(source_doc_id, source_doc_version, source_doc_sha256)` for this patient and fact/substance.
+    /// Returns `Some((withdrawal_version, withdrawal_status))` if blocked.
+    async fn check_withdrawn_evidence_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        patient_id: &str,
+        fact_id: &str,
+        substance: &str,
+        source_doc_id: &str,
+        source_doc_version: i32,
+        source_doc_sha256: &str,
+    ) -> Result<Option<(i32, String)>, DbError> {
+        let row = sqlx::query(
+            "SELECT w.version, w.status
+             FROM fact_versions w
+             LEFT JOIN fact_versions orig
+               ON orig.fact_id = w.fact_id
+              AND orig.version = w.supersedes_version
+              AND orig.patient_id = w.patient_id
+             WHERE w.patient_id = $1
+               AND w.is_withdrawal = true
+               AND w.status IN (
+                   'approved_queued',
+                   'publishing',
+                   'ambiguous_reconciling',
+                   'published_verified',
+                   'verification_failed'
+               )
+               AND (w.fact_id = $2 OR LOWER(w.substance) = LOWER($3))
+               AND (
+                   (
+                       w.comparison_doc_id = $4
+                       AND w.comparison_doc_version = $5
+                       AND w.review->>'comparison_sha256' = $6
+                   )
+                   OR (
+                       orig.source_doc_id = $4
+                       AND orig.source_doc_version = $5
+                       AND orig.source_doc_sha256 = $6
+                   )
+               )
+             ORDER BY w.version DESC
+             LIMIT 1",
+        )
+        .bind(patient_id)
+        .bind(fact_id)
+        .bind(substance)
+        .bind(source_doc_id)
+        .bind(source_doc_version)
+        .bind(source_doc_sha256)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        Ok(row.map(|r| (r.get("version"), r.get("status"))))
+    }
+
+    pub async fn is_source_evidence_withdrawn(
+        &self,
+        patient_id: &str,
+        fact_id: &str,
+        substance: &str,
+        source_doc_id: &str,
+        source_doc_version: i32,
+        source_doc_sha256: &str,
+    ) -> Result<Option<(i32, String)>, DbError> {
+        let mut tx = self.begin_scoped_tx(patient_id, "clinical").await?;
+        let res = Self::check_withdrawn_evidence_tx(
+            &mut tx,
+            patient_id,
+            fact_id,
+            substance,
+            source_doc_id,
+            source_doc_version,
+            source_doc_sha256,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(res)
+    }
+
     pub async fn save_proposal(
         &self,
+        fact: FactVersionRecord,
+    ) -> Result<FactVersionRecord, DbError> {
+        self.save_proposal_inner(fact, None).await
+    }
+
+    pub async fn save_proposal_with_audit(
+        &self,
+        fact: FactVersionRecord,
+        audit: AuditEventInsert,
+    ) -> Result<FactVersionRecord, DbError> {
+        self.save_proposal_inner(fact, Some(audit)).await
+    }
+
+    async fn save_proposal_inner(
+        &self,
         mut fact: FactVersionRecord,
+        audit: Option<AuditEventInsert>,
     ) -> Result<FactVersionRecord, DbError> {
         if fact.status != "pending_review" {
             return Err(DbError::InvalidState(
@@ -731,6 +1175,50 @@ impl DbRepo {
         sqlx::query("SELECT pg_advisory_xact_lock(8822)")
             .execute(&mut *tx)
             .await?;
+
+        // Server-side evidence lifecycle guard: never allow a positive assertion backed only
+        // by source evidence that has already been withdrawn (approved, in-flight, or verified),
+        // and never allow proposing a new positive assertion while a withdrawal is pending verification.
+        if !fact.is_withdrawal {
+            let pending_w = sqlx::query(
+                "SELECT version FROM fact_versions
+                 WHERE patient_id = $1
+                   AND is_withdrawal = true
+                   AND (fact_id = $2 OR LOWER(substance) = LOWER($3))
+                   AND status IN ('approved_queued', 'publishing', 'ambiguous_reconciling', 'verification_failed')
+                 ORDER BY version DESC
+                 LIMIT 1",
+            )
+            .bind(&fact.patient_id)
+            .bind(&fact.fact_id)
+            .bind(&fact.substance)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(pw) = pending_w {
+                let wv: i32 = pw.get("version");
+                return Err(DbError::WithdrawnEvidence(format!(
+                    "Withdrawal v{wv} is pending verification; cannot propose a new positive assertion."
+                )));
+            }
+
+            if let Some((wv, wstatus)) = Self::check_withdrawn_evidence_tx(
+                &mut tx,
+                &fact.patient_id,
+                &fact.fact_id,
+                &fact.substance,
+                &fact.source_doc_id,
+                fact.source_doc_version,
+                &fact.source_doc_sha256,
+            )
+            .await?
+            {
+                return Err(DbError::WithdrawnEvidence(format!(
+                    "Source {} v{} was already withdrawn by {} v{} ({}); unchanged evidence cannot reassert a withdrawn reaction.",
+                    fact.source_doc_id, fact.source_doc_version, fact.fact_id, wv, wstatus
+                )));
+            }
+        }
+
         let run_id = fact.review.run_id;
         let mut version = 1;
         if let Some(row)=sqlx::query("SELECT * FROM fact_versions WHERE fact_id=$1 AND patient_id=$2 ORDER BY version DESC LIMIT 1")
@@ -739,11 +1227,26 @@ impl DbRepo {
             fact.review.run_id=old.review.run_id;
             fact.bind_review(old.version)?;
             if fact.review.digest==old.review.digest && old.status!="stale_source_changed" {
+                if let Some(mut ev) = audit {
+                    ev.result = old.status.clone();
+                    Self::insert_audit_tx(&mut tx, &ev).await?;
+                }
                 tx.commit().await?;
                 return Ok(old);
             }
             version=old.version+1;
             fact.review.run_id=run_id;
+            // If a materially new authorized source produces a positive draft after a verified
+            // withdrawal, bind it to supersede the verified withdrawal upon fresh human approval.
+            if !fact.is_withdrawal
+                && fact.supersedes_version.is_none()
+                && old.is_withdrawal
+                && old.status == "published_verified"
+            {
+                fact.supersedes_version = Some(old.version);
+                fact.review.supersedes_version = Some(old.version);
+                fact.review.supersedes_digest = Some(old.approved_payload_sha256.clone());
+            }
             sqlx::query("UPDATE fact_versions SET status='stale_source_changed' WHERE fact_id=$1 AND version=$2 AND status='pending_review'")
                 .bind(&old.fact_id).bind(old.version).execute(&mut *tx).await?;
         }
@@ -792,6 +1295,18 @@ impl DbRepo {
         .bind(serde_json::to_value(&fact.review)?)
         .execute(&mut *tx)
         .await?;
+        if let Some(mut ev) = audit {
+            ev.result = fact.status.clone();
+            ev.sanitized_summary = ev
+                .sanitized_summary
+                .replace("{version}", &fact.version.to_string());
+            if let Some(obj) = ev.evidence_refs_json.as_object_mut()
+                && obj.contains_key("fact_version")
+            {
+                obj.insert("fact_version".to_string(), serde_json::json!(fact.version));
+            }
+            Self::insert_audit_tx(&mut tx, &ev).await?;
+        }
         tx.commit().await?;
         Ok(fact)
     }
@@ -1008,10 +1523,74 @@ impl DbRepo {
             expected: "preview".into(),
             current: "changed".into(),
         };
-        let row=sqlx::query("SELECT * FROM fact_versions WHERE fact_id=$1 AND patient_id=$2 ORDER BY version DESC LIMIT 1 FOR UPDATE")
-            .bind(fact_id).bind(patient_id).fetch_optional(&mut *tx).await?.ok_or_else(stale)?;
-        let mut fact = Self::map_fact(row)?;
-        if fact.version != fact_version || fact.status == "stale_source_changed" {
+        let requested_row = sqlx::query(
+            "SELECT * FROM fact_versions
+             WHERE fact_id = $1 AND version = $2 AND patient_id = $3 FOR UPDATE",
+        )
+        .bind(fact_id)
+        .bind(fact_version)
+        .bind(patient_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(stale)?;
+        let requested_fact = Self::map_fact(requested_row)?;
+
+        // Under advisory lock 8822, enforce that no positive assertion (including a draft created
+        // before a correction and submitted afterward) can be approved when backed only by
+        // evidence that has already been withdrawn or while a withdrawal is pending verification.
+        if !requested_fact.is_withdrawal && approve {
+            let pending_w = sqlx::query(
+                "SELECT version FROM fact_versions
+                 WHERE patient_id = $1
+                   AND is_withdrawal = true
+                   AND (fact_id = $2 OR LOWER(substance) = LOWER($3))
+                   AND status IN ('approved_queued', 'publishing', 'ambiguous_reconciling', 'verification_failed')
+                 ORDER BY version DESC
+                 LIMIT 1",
+            )
+            .bind(patient_id)
+            .bind(fact_id)
+            .bind(&requested_fact.substance)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(pw) = pending_w {
+                let wv: i32 = pw.get("version");
+                return Err(DbError::WithdrawnEvidence(format!(
+                    "Withdrawal v{wv} is pending verification; cannot approve a positive reaction assertion."
+                )));
+            }
+            if let Some((wv, wstatus)) = Self::check_withdrawn_evidence_tx(
+                &mut tx,
+                patient_id,
+                fact_id,
+                &requested_fact.substance,
+                &requested_fact.source_doc_id,
+                requested_fact.source_doc_version,
+                &requested_fact.source_doc_sha256,
+            )
+            .await?
+            {
+                return Err(DbError::WithdrawnEvidence(format!(
+                    "Cannot approve {} v{}: source {} v{} was already withdrawn by v{} ({}).",
+                    fact_id,
+                    fact_version,
+                    requested_fact.source_doc_id,
+                    requested_fact.source_doc_version,
+                    wv,
+                    wstatus
+                )));
+            }
+        }
+
+        let latest_version: i32 = sqlx::query_scalar(
+            "SELECT MAX(version) FROM fact_versions WHERE fact_id=$1 AND patient_id=$2",
+        )
+        .bind(fact_id)
+        .bind(patient_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let mut fact = requested_fact;
+        if latest_version != fact_version || fact.status == "stale_source_changed" {
             return Err(stale());
         }
         let current_state = FactLifecycleState::PendingReview;
@@ -1176,6 +1755,31 @@ impl DbRepo {
                 for r in invalidated_rows {
                     invalidated_decisions.push((r.get("decision_id"), r.get("role")));
                 }
+
+                // If approving a withdrawal, mark any other pending positive drafts supported by
+                // the withdrawn source as stale_source_changed in the same transaction.
+                if fact.is_withdrawal {
+                    sqlx::query(
+                        "UPDATE fact_versions
+                         SET status = 'stale_source_changed', updated_at = NOW()
+                         WHERE patient_id = $1
+                           AND fact_id = $2
+                           AND version <> $3
+                           AND is_withdrawal = false
+                           AND status = 'pending_review'
+                           AND source_doc_id = $4
+                           AND source_doc_version = $5
+                           AND source_doc_sha256 = $6",
+                    )
+                    .bind(patient_id)
+                    .bind(fact_id)
+                    .bind(fact_version)
+                    .bind(&fact.comparison_doc_id)
+                    .bind(fact.comparison_doc_version)
+                    .bind(&fact.review.comparison_sha256)
+                    .execute(&mut *tx)
+                    .await?;
+                }
             }
 
             sqlx::query(
@@ -1306,71 +1910,112 @@ impl DbRepo {
         Ok(held.then_some(guard))
     }
     async fn claim_next_outbox_job(&self, mode: RuntimeMode) -> Result<Option<OutboxJob>, DbError> {
-        let mut tx = self.begin_scoped_tx("P-101", "publisher").await?;
-        let row=sqlx::query("SELECT o.*,r.run_id AS verified_run, b.pack_uuid AS verified_destination FROM publication_outbox o
-          JOIN fact_versions f ON (f.fact_id,f.version,f.patient_id)=(o.fact_id,o.fact_version,o.patient_id)
-          JOIN workflow_runs r ON r.run_id=f.created_by_run_id AND r.patient_id=f.patient_id
-          JOIN approvals a ON a.publication_id=o.publication_id AND (a.fact_id,a.fact_version,a.patient_id)=(o.fact_id,o.fact_version,o.patient_id)
-          JOIN pack_bindings b ON b.patient_id=o.patient_id AND b.domain=o.destination_pack_domain AND b.mode=r.mode
-          WHERE r.mode=$1 AND f.review->>'mode'=$1 AND f.review->>'destination'=b.pack_uuid
-          AND r.run_id::text=f.review->>'run_id' AND a.review_digest=f.review->>'digest' AND a.policy_version=$2 AND a.decision='approved'
-          AND a.destination_domain=b.domain AND a.approved_payload_sha256=o.approved_payload_sha256
-          AND f.approved_payload_sha256=o.approved_payload_sha256 AND f.approved_payload_json=o.approved_payload_json
-          AND f.status IN ('approved_queued','publishing','ambiguous_reconciling')
-          AND o.state IN ('queued','ambiguous_reconciling','failed_retryable')
-          AND o.attempt_count<o.max_attempts ORDER BY o.created_at LIMIT 1 FOR UPDATE OF o SKIP LOCKED")
-          .bind(mode.as_str()).bind(POLICY_VERSION).fetch_optional(&mut *tx).await?;
-        let Some(r) = row else {
+        let candidate_patients: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT o.patient_id
+             FROM publication_outbox o
+             WHERE o.state IN ('queued','ambiguous_reconciling','failed_retryable')
+               AND o.attempt_count < o.max_attempts
+             ORDER BY o.patient_id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        for patient_id in candidate_patients {
+            let mut tx = self.begin_scoped_tx(&patient_id, "publisher").await?;
+            let row = sqlx::query(
+                "SELECT o.*, r.run_id AS verified_run, b.pack_uuid AS verified_destination
+                 FROM publication_outbox o
+                 JOIN fact_versions f ON (f.fact_id,f.version,f.patient_id)=(o.fact_id,o.fact_version,o.patient_id)
+                 JOIN workflow_runs r ON r.run_id=f.created_by_run_id AND r.patient_id=f.patient_id
+                 JOIN approvals a ON a.publication_id=o.publication_id AND (a.fact_id,a.fact_version,a.patient_id)=(o.fact_id,o.fact_version,o.patient_id)
+                 JOIN pack_bindings b ON b.patient_id=o.patient_id AND b.domain=o.destination_pack_domain AND b.mode=r.mode
+                 WHERE o.patient_id=$3
+                   AND r.mode=$1 AND f.review->>'mode'=$1 AND f.review->>'destination'=b.pack_uuid
+                   AND r.run_id::text=f.review->>'run_id' AND a.review_digest=f.review->>'digest'
+                   AND a.policy_version=$2 AND a.decision='approved'
+                   AND a.destination_domain=b.domain AND a.approved_payload_sha256=o.approved_payload_sha256
+                   AND f.approved_payload_sha256=o.approved_payload_sha256 AND f.approved_payload_json=o.approved_payload_json
+                   AND f.status IN ('approved_queued','publishing','ambiguous_reconciling')
+                   AND o.state IN ('queued','ambiguous_reconciling','failed_retryable')
+                   AND o.attempt_count<o.max_attempts
+                 ORDER BY o.created_at LIMIT 1 FOR UPDATE OF o SKIP LOCKED",
+            )
+            .bind(mode.as_str())
+            .bind(POLICY_VERSION)
+            .bind(&patient_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            let Some(r) = row else {
+                tx.commit().await?;
+                continue;
+            };
+            let mut job = Self::map_outbox_row(r);
+
+            sqlx::query(
+                "UPDATE publication_outbox
+                 SET state = 'publishing', attempt_count = attempt_count + 1, locked_at = NOW(), updated_at = NOW()
+                 WHERE outbox_id = $1",
+            )
+            .bind(job.outbox_id)
+            .execute(&mut *tx)
+            .await?;
+
+            sqlx::query(
+                "UPDATE fact_versions SET status = 'publishing', updated_at = NOW()
+                 WHERE fact_id = $1 AND version = $2",
+            )
+            .bind(&job.fact_id)
+            .bind(job.fact_version)
+            .execute(&mut *tx)
+            .await?;
+
             tx.commit().await?;
-            return Ok(None);
-        };
-        let mut job = Self::map_outbox_row(r);
+            job.attempt_count += 1;
+            job.state = "publishing".to_string();
+            return Ok(Some(job));
+        }
 
-        sqlx::query(
-            "UPDATE publication_outbox
-             SET state = 'publishing', attempt_count = attempt_count + 1, locked_at = NOW(), updated_at = NOW()
-             WHERE outbox_id = $1",
-        )
-        .bind(job.outbox_id)
-        .execute(&mut *tx)
-        .await?;
-
-        // Update fact_versions status under publisher RLS context
-        sqlx::query("SELECT set_config('app.current_patient_id', $1, true)")
-            .bind(&job.patient_id)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("SELECT set_config('app.current_role', 'publisher', true)")
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query(
-            "UPDATE fact_versions SET status = 'publishing', updated_at = NOW()
-             WHERE fact_id = $1 AND version = $2",
-        )
-        .bind(&job.fact_id)
-        .bind(job.fact_version)
-        .execute(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        job.attempt_count += 1;
-        job.state = "publishing".to_string();
-        Ok(Some(job))
+        Ok(None)
     }
 
     async fn recover_interrupted_outbox_jobs(&self, mode: RuntimeMode) -> Result<u64, DbError> {
-        let mut tx = self.begin_scoped_tx("P-101", "publisher").await?;
-        let res=sqlx::query("WITH recovered AS (
-            UPDATE publication_outbox o SET state=CASE WHEN attempt_count>=max_attempts THEN 'failed_review_required' ELSE 'ambiguous_reconciling' END,updated_at=now()
-            FROM fact_versions f JOIN workflow_runs r ON r.run_id=f.created_by_run_id
-            WHERE (f.fact_id,f.version,f.patient_id)=(o.fact_id,o.fact_version,o.patient_id)
-              AND o.state='publishing' AND r.mode=$1 AND f.review->>'mode'=$1
-            RETURNING o.fact_id,o.fact_version,o.state)
-            UPDATE fact_versions f SET status=CASE WHEN x.state='failed_review_required' THEN 'verification_failed' ELSE x.state END
-            FROM recovered x WHERE (f.fact_id,f.version)=(x.fact_id,x.fact_version)")
-            .bind(mode.as_str()).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(res.rows_affected())
+        let publishing_patients: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT patient_id FROM publication_outbox WHERE state = 'publishing'",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        let mut total = 0u64;
+        for patient_id in publishing_patients {
+            let mut tx = self.begin_scoped_tx(&patient_id, "publisher").await?;
+            let res = sqlx::query(
+                "WITH recovered AS (
+                    UPDATE publication_outbox o
+                    SET state = CASE WHEN attempt_count >= max_attempts THEN 'failed_review_required' ELSE 'ambiguous_reconciling' END,
+                        updated_at = now()
+                    FROM fact_versions f
+                    JOIN workflow_runs r ON r.run_id = f.created_by_run_id
+                    WHERE (f.fact_id, f.version, f.patient_id) = (o.fact_id, o.fact_version, o.patient_id)
+                      AND o.patient_id = $2
+                      AND o.state = 'publishing'
+                      AND r.mode = $1
+                      AND f.review->>'mode' = $1
+                    RETURNING o.fact_id, o.fact_version, o.state
+                 )
+                 UPDATE fact_versions f
+                 SET status = CASE WHEN x.state = 'failed_review_required' THEN 'verification_failed' ELSE x.state END
+                 FROM recovered x
+                 WHERE (f.fact_id, f.version) = (x.fact_id, x.fact_version)",
+            )
+            .bind(mode.as_str())
+            .bind(&patient_id)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            total += res.rows_affected();
+        }
+        Ok(total)
     }
     pub async fn publication_audit(&self, job: &OutboxJob, result: &str) -> Result<(), DbError> {
         sqlx::query("INSERT INTO audit_events(event_id,actor_principal_id,actor_role,agent_name,action,patient_id,pack_domain,purpose,result,policy_version,sanitized_summary,run_id)
@@ -1419,6 +2064,60 @@ impl DbRepo {
         add_to_promote_ms: i64,
         promote_to_visible_ms: i64,
     ) -> Result<(), DbError> {
+        self.mark_outbox_verified_inner(
+            outbox_id,
+            patient_id,
+            fact_id,
+            fact_version,
+            meko_conversation_id,
+            remote_memory_id,
+            add_to_promote_ms,
+            promote_to_visible_ms,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn mark_outbox_verified_with_audit(
+        &self,
+        outbox_id: Uuid,
+        patient_id: &str,
+        fact_id: &str,
+        fact_version: i32,
+        meko_conversation_id: &str,
+        remote_memory_id: &str,
+        add_to_promote_ms: i64,
+        promote_to_visible_ms: i64,
+        audit: &AuditEventInsert,
+    ) -> Result<(), DbError> {
+        self.mark_outbox_verified_inner(
+            outbox_id,
+            patient_id,
+            fact_id,
+            fact_version,
+            meko_conversation_id,
+            remote_memory_id,
+            add_to_promote_ms,
+            promote_to_visible_ms,
+            Some(audit),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn mark_outbox_verified_inner(
+        &self,
+        outbox_id: Uuid,
+        patient_id: &str,
+        fact_id: &str,
+        fact_version: i32,
+        meko_conversation_id: &str,
+        remote_memory_id: &str,
+        add_to_promote_ms: i64,
+        promote_to_visible_ms: i64,
+        audit: Option<&AuditEventInsert>,
+    ) -> Result<(), DbError> {
         let mut tx = self.begin_scoped_tx(patient_id, "publisher").await?;
         sqlx::query(
             "UPDATE publication_outbox
@@ -1456,6 +2155,10 @@ impl DbRepo {
                 "fact version was superseded or is no longer publishing; refusing to reactivate"
                     .into(),
             ));
+        }
+
+        if let Some(ev) = audit {
+            Self::insert_audit_tx(&mut tx, ev).await?;
         }
 
         tx.commit().await?;
@@ -1538,7 +2241,7 @@ impl DbRepo {
             decision.mode.as_str()
         };
         let fixture_scope = if mode_str == "fixture" {
-            Some("p101_demo")
+            Some(patient_fixture_scope(&decision.patient_id))
         } else {
             None
         };
@@ -1578,14 +2281,18 @@ impl DbRepo {
     }
 
     /// Atomically verifies active session, role assignment, evidence version freshness, and
-    /// parent decision currency before persisting a decision and its dependency links.
-    /// Prevents in-flight race conditions where a correction arrives between retrieval and commit.
+    /// parent decision currency before persisting a decision, its immutable integrity seal,
+    /// its dependency links, replacement pointer, and mandatory audit event in ONE transaction.
+    /// Prevents in-flight race conditions and guarantees no active decision can commit without an audit trail.
+    #[allow(clippy::too_many_arguments)]
     pub async fn insert_decision_checked(
         &self,
         principal: &AuthenticatedPrincipal,
         decision: &DecisionRecord,
+        integrity: &DecisionIntegrityInsert,
         dependencies: &[DecisionDependencyInsert],
         expected: &ExpectedDecisionEvidence,
+        audit_event: &AuditEventInsert,
     ) -> Result<(), DbError> {
         let mut tx = self
             .begin_scoped_tx(&decision.patient_id, &decision.role)
@@ -1733,7 +2440,7 @@ impl DbRepo {
         // 5. Insert decision atomically
         let mode_str = expected.mode.as_str();
         let fixture_scope = if expected.mode == RuntimeMode::Fixture {
-            Some("p101_demo")
+            Some(patient_fixture_scope(&decision.patient_id))
         } else {
             None
         };
@@ -1769,7 +2476,26 @@ impl DbRepo {
         .execute(&mut *tx)
         .await?;
 
-        // 6. Insert dependency links in the same transaction
+        // 6. Insert immutable integrity seal in the same transaction
+        sqlx::query(
+            "INSERT INTO decision_integrity (
+                decision_id, patient_id, role, seal_version, seal_sha256,
+                dependencies_sha256, approval_id, approval_sha256, artifact_canonical_bytes
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(decision.decision_id)
+        .bind(&decision.patient_id)
+        .bind(&decision.role)
+        .bind(&integrity.seal_version)
+        .bind(&integrity.seal_sha256)
+        .bind(&integrity.dependencies_sha256)
+        .bind(integrity.approval_id)
+        .bind(&integrity.approval_sha256)
+        .bind(&integrity.artifact_canonical_bytes)
+        .execute(&mut *tx)
+        .await?;
+
+        // 7. Insert dependency links in the same transaction
         for dep in dependencies {
             sqlx::query(
                 "INSERT INTO decision_dependencies (
@@ -1787,7 +2513,7 @@ impl DbRepo {
             .await?;
         }
 
-        // 7. Link replacement pointer on prior outdated decision if applicable
+        // 8. Link replacement pointer on prior outdated decision if applicable
         if let Some(old_id) = expected.supersedes_decision_id {
             sqlx::query(
                 "UPDATE decisions
@@ -1802,14 +2528,376 @@ impl DbRepo {
             .await?;
         }
 
+        // 9. Insert mandatory audit event in the SAME transaction (fail-closed rollback on audit failure)
+        Self::insert_audit_tx(&mut tx, audit_event).await?;
+
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Atomically persists an independent Billing claim decision, its immutable integrity seal,
+    /// and its mandatory audit event in ONE transaction.
+    pub async fn insert_billing_decision_with_audit(
+        &self,
+        decision: &DecisionRecord,
+        integrity: &DecisionIntegrityInsert,
+        audit_event: &AuditEventInsert,
+    ) -> Result<(), DbError> {
+        let mut tx = self
+            .begin_scoped_tx(&decision.patient_id, &decision.role)
+            .await?;
+        let mode_str = if decision.mode.is_empty() {
+            "fixture"
+        } else {
+            decision.mode.as_str()
+        };
+        let fixture_scope = if mode_str == "fixture" {
+            Some(patient_fixture_scope(&decision.patient_id))
+        } else {
+            None
+        };
+        sqlx::query(
+            "INSERT INTO decisions (
+                decision_id, patient_id, run_id, role, order_id, rule_id, rule_version,
+                outcome, fact_id, fact_version, fact_digest, receipt_json, status,
+                meko_trace_ref, artifact_sha256, mode, fixture_scope, publication_id,
+                evidence_snapshot_json, artifact_filename, artifact_content_hash
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)",
+        )
+        .bind(decision.decision_id)
+        .bind(&decision.patient_id)
+        .bind(decision.run_id)
+        .bind(&decision.role)
+        .bind(&decision.order_id)
+        .bind(&decision.rule_id)
+        .bind(&decision.rule_version)
+        .bind(&decision.outcome)
+        .bind(&decision.fact_id)
+        .bind(decision.fact_version)
+        .bind(&decision.fact_digest)
+        .bind(&decision.receipt_json)
+        .bind(&decision.status)
+        .bind(&decision.meko_trace_ref)
+        .bind(&decision.artifact_sha256)
+        .bind(mode_str)
+        .bind(fixture_scope)
+        .bind(&decision.publication_id)
+        .bind(&decision.evidence_snapshot_json)
+        .bind(&decision.artifact_filename)
+        .bind(&decision.artifact_content_hash)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "INSERT INTO decision_integrity (
+                decision_id, patient_id, role, seal_version, seal_sha256,
+                dependencies_sha256, approval_id, approval_sha256, artifact_canonical_bytes
+             ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+        )
+        .bind(decision.decision_id)
+        .bind(&decision.patient_id)
+        .bind(&decision.role)
+        .bind(&integrity.seal_version)
+        .bind(&integrity.seal_sha256)
+        .bind(&integrity.dependencies_sha256)
+        .bind(integrity.approval_id)
+        .bind(&integrity.approval_sha256)
+        .bind(&integrity.artifact_canonical_bytes)
+        .execute(&mut *tx)
+        .await?;
+
+        Self::insert_audit_tx(&mut tx, audit_event).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub async fn get_decision_integrity(
+        &self,
+        patient_id: &str,
+        decision_id: Uuid,
+        role: Role,
+    ) -> Result<Option<DecisionIntegrityRecord>, DbError> {
+        let mut tx = self.begin_scoped_tx(patient_id, role.as_str()).await?;
+        let row = sqlx::query(
+            "SELECT decision_id, patient_id, role, seal_version, seal_sha256,
+                    dependencies_sha256, approval_id, approval_sha256,
+                    artifact_canonical_bytes, sealed_at
+             FROM decision_integrity
+             WHERE patient_id = $1 AND decision_id = $2",
+        )
+        .bind(patient_id)
+        .bind(decision_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(|r| DecisionIntegrityRecord {
+            decision_id: r.get("decision_id"),
+            patient_id: r.get("patient_id"),
+            role: r.get("role"),
+            seal_version: r.get("seal_version"),
+            seal_sha256: r.get("seal_sha256"),
+            dependencies_sha256: r.get("dependencies_sha256"),
+            approval_id: r.get("approval_id"),
+            approval_sha256: r.get("approval_sha256"),
+            artifact_canonical_bytes: r.get("artifact_canonical_bytes"),
+            sealed_at: r.get("sealed_at"),
+        }))
+    }
+
+    /// Exact scoped query for the current decision linked to an active verified fact + publication.
+    /// Completely independent of recent activity pagination (`LIMIT 25`).
+    #[allow(clippy::too_many_arguments)]
+    pub async fn find_current_decision_for_fact(
+        &self,
+        patient_id: &str,
+        viewer_role: Role,
+        target_role: &str,
+        outcome: Option<&str>,
+        mode: RuntimeMode,
+        order_id: &str,
+        fact_id: &str,
+        fact_version: i32,
+        fact_digest: &str,
+        publication_id: &str,
+    ) -> Result<Option<DecisionRecord>, DbError> {
+        let mut tx = self
+            .begin_scoped_tx(patient_id, viewer_role.as_str())
+            .await?;
+        let row = sqlx::query(
+            "SELECT decision_id, patient_id, run_id, role, order_id, rule_id, rule_version,
+                    outcome, fact_id, fact_version, fact_digest, receipt_json, status,
+                    meko_trace_ref, artifact_sha256, created_at, mode, publication_id,
+                    evidence_snapshot_json, outdated_at, outdated_reason, outdated_by_fact_id,
+                    outdated_by_fact_version, superseded_by_decision_id,
+                    artifact_filename, artifact_content_hash
+             FROM decisions
+             WHERE patient_id = $1
+               AND role = $2
+               AND status = 'current'
+               AND mode = $3
+               AND order_id = $4
+               AND fact_id = $5
+               AND fact_version = $6
+               AND fact_digest = $7
+               AND publication_id = $8
+               AND ($9::text IS NULL OR outcome = $9)
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(patient_id)
+        .bind(target_role)
+        .bind(mode.as_str())
+        .bind(order_id)
+        .bind(fact_id)
+        .bind(fact_version)
+        .bind(fact_digest)
+        .bind(publication_id)
+        .bind(outcome)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(Self::map_decision_row))
+    }
+
+    /// Exact scoped query for the latest unreplaced outdated decision of a role/outcome/mode.
+    pub async fn find_unreplaced_outdated_decision(
+        &self,
+        patient_id: &str,
+        viewer_role: Role,
+        target_role: &str,
+        outcome: Option<&str>,
+        mode: RuntimeMode,
+    ) -> Result<Option<DecisionRecord>, DbError> {
+        let mut tx = self
+            .begin_scoped_tx(patient_id, viewer_role.as_str())
+            .await?;
+        let row = sqlx::query(
+            "SELECT decision_id, patient_id, run_id, role, order_id, rule_id, rule_version,
+                    outcome, fact_id, fact_version, fact_digest, receipt_json, status,
+                    meko_trace_ref, artifact_sha256, created_at, mode, publication_id,
+                    evidence_snapshot_json, outdated_at, outdated_reason, outdated_by_fact_id,
+                    outdated_by_fact_version, superseded_by_decision_id,
+                    artifact_filename, artifact_content_hash
+             FROM decisions
+             WHERE patient_id = $1
+               AND role = $2
+               AND mode = $3
+               AND status = 'outdated'
+               AND superseded_by_decision_id IS NULL
+               AND ($4::text IS NULL OR outcome = $4)
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(patient_id)
+        .bind(target_role)
+        .bind(mode.as_str())
+        .bind(outcome)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(Self::map_decision_row))
+    }
+
+    /// Exact recursive dependency lookup returning all role-visible decisions (direct and indirect)
+    /// that depend on `(fact_id, fact_version)` in `mode`, independent of recent activity pagination.
+    pub async fn find_decisions_dependent_on_fact(
+        &self,
+        patient_id: &str,
+        viewer_role: Role,
+        mode: RuntimeMode,
+        fact_id: &str,
+        fact_version: i32,
+    ) -> Result<Vec<DecisionRecord>, DbError> {
+        let mut tx = self
+            .begin_scoped_tx(patient_id, viewer_role.as_str())
+            .await?;
+        let rows = sqlx::query(
+            "WITH RECURSIVE affected(decision_id) AS (
+                SELECT dd.decision_id
+                FROM decision_dependencies dd
+                WHERE dd.depends_on_fact_id = $1 AND dd.depends_on_fact_version = $2
+                UNION
+                SELECT dd.decision_id
+                FROM decision_dependencies dd
+                JOIN affected a ON dd.depends_on_decision_id = a.decision_id
+             )
+             SELECT d.decision_id, d.patient_id, d.run_id, d.role, d.order_id, d.rule_id, d.rule_version,
+                    d.outcome, d.fact_id, d.fact_version, d.fact_digest, d.receipt_json, d.status,
+                    d.meko_trace_ref, d.artifact_sha256, d.created_at, d.mode, d.publication_id,
+                    d.evidence_snapshot_json, d.outdated_at, d.outdated_reason, d.outdated_by_fact_id,
+                    d.outdated_by_fact_version, d.superseded_by_decision_id,
+                    d.artifact_filename, d.artifact_content_hash
+             FROM decisions d
+             WHERE d.decision_id IN (SELECT decision_id FROM affected)
+               AND d.patient_id = $3
+               AND d.mode = $4
+             ORDER BY d.created_at DESC",
+        )
+        .bind(fact_id)
+        .bind(fact_version)
+        .bind(patient_id)
+        .bind(mode.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows.into_iter().map(Self::map_decision_row).collect())
+    }
+
+    /// Exact scoped lookup for the current independent Billing decision on a claim.
+    pub async fn find_current_billing_decision(
+        &self,
+        patient_id: &str,
+        claim_id: &str,
+        mode: RuntimeMode,
+    ) -> Result<Option<DecisionRecord>, DbError> {
+        let mut tx = self.begin_scoped_tx(patient_id, "billing").await?;
+        let row = sqlx::query(
+            "SELECT decision_id, patient_id, run_id, role, order_id, rule_id, rule_version,
+                    outcome, fact_id, fact_version, fact_digest, receipt_json, status,
+                    meko_trace_ref, artifact_sha256, created_at, mode, publication_id,
+                    evidence_snapshot_json, outdated_at, outdated_reason, outdated_by_fact_id,
+                    outdated_by_fact_version, superseded_by_decision_id,
+                    artifact_filename, artifact_content_hash
+             FROM decisions
+             WHERE patient_id = $1
+               AND role = 'billing'
+               AND status = 'current'
+               AND mode = $2
+               AND order_id = $3
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(patient_id)
+        .bind(mode.as_str())
+        .bind(claim_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(Self::map_decision_row))
+    }
+
+    /// Exact scoped lookup for the latest decision for a role/mode (optionally filtered by status).
+    pub async fn find_latest_decision_for_role(
+        &self,
+        patient_id: &str,
+        viewer_role: Role,
+        target_role: &str,
+        mode: RuntimeMode,
+        status: Option<&str>,
+    ) -> Result<Option<DecisionRecord>, DbError> {
+        let mut tx = self
+            .begin_scoped_tx(patient_id, viewer_role.as_str())
+            .await?;
+        let row = sqlx::query(
+            "SELECT decision_id, patient_id, run_id, role, order_id, rule_id, rule_version,
+                    outcome, fact_id, fact_version, fact_digest, receipt_json, status,
+                    meko_trace_ref, artifact_sha256, created_at, mode, publication_id,
+                    evidence_snapshot_json, outdated_at, outdated_reason, outdated_by_fact_id,
+                    outdated_by_fact_version, superseded_by_decision_id,
+                    artifact_filename, artifact_content_hash
+             FROM decisions
+             WHERE patient_id = $1
+               AND role = $2
+               AND mode = $3
+               AND ($4::text IS NULL OR status = $4)
+             ORDER BY created_at DESC
+             LIMIT 1",
+        )
+        .bind(patient_id)
+        .bind(target_role)
+        .bind(mode.as_str())
+        .bind(status)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(row.map(Self::map_decision_row))
+    }
+
+    pub async fn count_decision_dependencies(&self, decision_id: Uuid) -> Result<i64, DbError> {
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM decision_dependencies WHERE decision_id = $1")
+                .bind(decision_id)
+                .fetch_one(&self.pool)
+                .await?;
+        Ok(count)
+    }
+
+    /// Counts Billing's own authorized `read_claim_status` audit records referencing `decision_id`.
+    /// Reads only Billing-role audit rows — zero clinical or shared-care access.
+    pub async fn count_billing_decision_lookups(
+        &self,
+        patient_id: &str,
+        decision_id: Uuid,
+    ) -> Result<i64, DbError> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events
+             WHERE patient_id = $1
+               AND actor_role = 'billing'
+               AND action = 'read_claim_status'
+               AND result = 'allowed'
+               AND evidence_refs_json->>'decision_id' = $2",
+        )
+        .bind(patient_id)
+        .bind(decision_id.to_string())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(count)
     }
 
     pub async fn list_decisions(
         &self,
         patient_id: &str,
         role: Role,
+    ) -> Result<Vec<DecisionRecord>, DbError> {
+        self.list_decisions_paginated(patient_id, role, 25, 0).await
+    }
+
+    pub async fn list_decisions_paginated(
+        &self,
+        patient_id: &str,
+        role: Role,
+        limit: i64,
+        offset: i64,
     ) -> Result<Vec<DecisionRecord>, DbError> {
         let mut tx = self.begin_scoped_tx(patient_id, role.as_str()).await?;
         let rows = sqlx::query(
@@ -1822,9 +2910,11 @@ impl DbRepo {
              FROM decisions
              WHERE patient_id = $1
              ORDER BY created_at DESC
-             LIMIT 25",
+             LIMIT $2 OFFSET $3",
         )
         .bind(patient_id)
+        .bind(limit.clamp(1, 100))
+        .bind(offset.max(0))
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1958,7 +3048,10 @@ impl DbRepo {
         }
     }
 
-    pub async fn record_audit(&self, event: AuditEventInsert) -> Result<Uuid, DbError> {
+    async fn insert_audit_tx(
+        tx: &mut Transaction<'_, Postgres>,
+        event: &AuditEventInsert,
+    ) -> Result<Uuid, DbError> {
         let event_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO audit_events (
@@ -1987,9 +3080,16 @@ impl DbRepo {
         .bind(event.latency_ms)
         .bind(event.input_tokens)
         .bind(event.output_tokens)
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await?;
         Ok(event_id)
+    }
+
+    pub async fn record_audit(&self, event: AuditEventInsert) -> Result<Uuid, DbError> {
+        let mut tx = self.pool.begin().await?;
+        let id = Self::insert_audit_tx(&mut tx, &event).await?;
+        tx.commit().await?;
+        Ok(id)
     }
 
     pub async fn access_event(
@@ -2059,28 +3159,182 @@ impl DbRepo {
                 .bind(patient_id)
                 .fetch_all(&self.pool)
                 .await?,
+                Role::DemoCoordinator => {
+                    return Err(DbError::Forbidden("Access denied".into()));
+                }
             };
 
+        Ok(rows.into_iter().map(Self::map_audit_event_row).collect())
+    }
+
+    /// Role-scoped single audit event lookup (G05).
+    /// Re-verifies active session + assignment and filters by role BEFORE returning;
+    /// records a final `"denied"` audit event on unauthorized/cross-role/unknown access.
+    pub async fn get_audit_event_by_id(
+        &self,
+        patient_id: &str,
+        event_id: Uuid,
+        principal: &AuthenticatedPrincipal,
+    ) -> Result<AuditEventView, DbError> {
+        let session_and_assignment_ok = self
+            .verify_active_session_and_assignment(principal, patient_id)
+            .await?;
+        if !session_and_assignment_ok {
+            self.access_event(principal, patient_id, "audit_event_read", false)
+                .await?;
+            return Err(DbError::Forbidden("Access denied".into()));
+        }
+
+        let row = match principal.role {
+            Role::Billing => sqlx::query(
+                "SELECT event_id, run_id, actor_principal_id, actor_role, agent_name, action,
+                        patient_id, pack_domain, purpose, result, sanitized_summary,
+                        provider_request_id, meko_conversation_id, latency_ms, created_at
+                 FROM audit_events
+                 WHERE patient_id = $1 AND event_id = $2 AND actor_role = 'billing'",
+            )
+            .bind(patient_id)
+            .bind(event_id)
+            .fetch_optional(&self.pool)
+            .await?,
+            Role::Pharmacy => sqlx::query(
+                "SELECT event_id, run_id, actor_principal_id, actor_role, agent_name, action,
+                        patient_id, pack_domain, purpose, result, sanitized_summary,
+                        provider_request_id, meko_conversation_id, latency_ms, created_at
+                 FROM audit_events
+                 WHERE patient_id = $1 AND event_id = $2 AND actor_role = 'pharmacy'",
+            )
+            .bind(patient_id)
+            .bind(event_id)
+            .fetch_optional(&self.pool)
+            .await?,
+            Role::Clinical => sqlx::query(
+                "SELECT event_id, run_id, actor_principal_id, actor_role, agent_name, action,
+                        patient_id, pack_domain, purpose, result, sanitized_summary,
+                        provider_request_id, meko_conversation_id, latency_ms, created_at
+                 FROM audit_events
+                 WHERE patient_id = $1 AND event_id = $2 AND actor_role IN ('clinical', 'publisher')",
+            )
+            .bind(patient_id)
+            .bind(event_id)
+            .fetch_optional(&self.pool)
+            .await?,
+            Role::DemoCoordinator => None,
+        };
+
+        let Some(r) = row else {
+            self.access_event(principal, patient_id, "audit_event_read", false)
+                .await?;
+            return Err(DbError::Forbidden("Access denied".into()));
+        };
+
+        self.access_event(principal, patient_id, "audit_event_read", true)
+            .await?;
+        Ok(Self::map_audit_event_row(r))
+    }
+
+    pub async fn list_approvals_for_patient(
+        &self,
+        patient_id: &str,
+    ) -> Result<Vec<ApprovalRecord>, DbError> {
+        let rows = sqlx::query(
+            "SELECT a.approval_id, a.publication_id, a.fact_id, a.fact_version, a.patient_id,
+                    a.actor_principal_id, p.display_name AS actor_display_name,
+                    a.decision, a.reason, a.destination_domain, a.policy_version,
+                    a.expected_source_sha256, a.approved_payload_sha256, a.decided_at
+             FROM approvals a
+             LEFT JOIN principals p ON p.principal_id = a.actor_principal_id
+             WHERE a.patient_id = $1
+             ORDER BY a.decided_at ASC",
+        )
+        .bind(patient_id)
+        .fetch_all(&self.pool)
+        .await?;
         Ok(rows
             .into_iter()
-            .map(|r| AuditEventView {
-                event_id: r.get("event_id"),
-                run_id: r.get("run_id"),
-                actor_principal_id: r.get("actor_principal_id"),
-                actor_role: r.get("actor_role"),
-                agent_name: r.get("agent_name"),
-                action: r.get("action"),
+            .map(|r| ApprovalRecord {
+                approval_id: r.get("approval_id"),
+                publication_id: r.get("publication_id"),
+                fact_id: r.get("fact_id"),
+                fact_version: r.get("fact_version"),
                 patient_id: r.get("patient_id"),
-                pack_domain: r.get("pack_domain"),
-                purpose: r.get("purpose"),
-                result: r.get("result"),
-                sanitized_summary: r.get("sanitized_summary"),
-                provider_request_id: r.get("provider_request_id"),
-                meko_conversation_id: r.get("meko_conversation_id"),
-                latency_ms: r.get("latency_ms"),
-                created_at: r.get("created_at"),
+                actor_principal_id: r.get("actor_principal_id"),
+                actor_display_name: r.try_get("actor_display_name").ok().flatten(),
+                decision: r.get("decision"),
+                reason: r.get("reason"),
+                destination_domain: r.get("destination_domain"),
+                policy_version: r.get("policy_version"),
+                expected_source_sha256: r.get("expected_source_sha256"),
+                approved_payload_sha256: r.get("approved_payload_sha256"),
+                decided_at: r.get("decided_at"),
             })
             .collect())
+    }
+
+    pub async fn list_outbox_for_patient(
+        &self,
+        patient_id: &str,
+    ) -> Result<Vec<OutboxJob>, DbError> {
+        let rows = sqlx::query(
+            "SELECT outbox_id, publication_id, fact_id, fact_version, patient_id,
+                    destination_pack_domain, approved_payload_json, approved_payload_sha256,
+                    state, attempt_count, max_attempts, meko_conversation_id, remote_memory_id,
+                    add_to_promote_ms, promote_to_visible_ms, last_error, delivery_started
+             FROM publication_outbox
+             WHERE patient_id = $1
+             ORDER BY created_at ASC",
+        )
+        .bind(patient_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Self::map_outbox_row).collect())
+    }
+
+    pub async fn list_decisions_chronological(
+        &self,
+        patient_id: &str,
+        role: Role,
+        mode: RuntimeMode,
+    ) -> Result<Vec<DecisionRecord>, DbError> {
+        let mut tx = self.begin_scoped_tx(patient_id, role.as_str()).await?;
+        let rows = sqlx::query(
+            "SELECT decision_id, patient_id, run_id, role, order_id, rule_id, rule_version,
+                    outcome, fact_id, fact_version, fact_digest, receipt_json, status,
+                    meko_trace_ref, artifact_sha256, created_at, mode, publication_id,
+                    evidence_snapshot_json, outdated_at, outdated_reason, outdated_by_fact_id,
+                    outdated_by_fact_version, superseded_by_decision_id,
+                    artifact_filename, artifact_content_hash
+             FROM decisions
+             WHERE patient_id = $1 AND mode = $2
+             ORDER BY created_at ASC
+             LIMIT 100",
+        )
+        .bind(patient_id)
+        .bind(mode.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(rows.into_iter().map(Self::map_decision_row).collect())
+    }
+
+    fn map_audit_event_row(r: sqlx::postgres::PgRow) -> AuditEventView {
+        AuditEventView {
+            event_id: r.get("event_id"),
+            run_id: r.get("run_id"),
+            actor_principal_id: r.get("actor_principal_id"),
+            actor_role: r.get("actor_role"),
+            agent_name: r.get("agent_name"),
+            action: r.get("action"),
+            patient_id: r.get("patient_id"),
+            pack_domain: r.get("pack_domain"),
+            purpose: r.get("purpose"),
+            result: r.get("result"),
+            sanitized_summary: r.get("sanitized_summary"),
+            provider_request_id: r.get("provider_request_id"),
+            meko_conversation_id: r.get("meko_conversation_id"),
+            latency_ms: r.get("latency_ms"),
+            created_at: r.get("created_at"),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2114,6 +3368,9 @@ impl DbRepo {
         let row = sqlx::query(
             "SELECT
                 COUNT(*) FILTER (WHERE provider = 'meko') AS meko_calls,
+                COUNT(*) FILTER (WHERE provider = 'nebius') AS nebius_calls,
+                COALESCE(SUM(input_tokens) FILTER (WHERE provider = 'nebius'), 0) AS neb_in,
+                COALESCE(SUM(output_tokens) FILTER (WHERE provider = 'nebius'), 0) AS neb_out,
                 COUNT(*) FILTER (WHERE provider = 'gemini') AS gemini_calls,
                 COALESCE(SUM(input_tokens) FILTER (WHERE provider = 'gemini'), 0) AS gem_in,
                 COALESCE(SUM(output_tokens) FILTER (WHERE provider = 'gemini'), 0) AS gem_out
@@ -2124,6 +3381,9 @@ impl DbRepo {
 
         Ok(QuotaSummary {
             meko_calls_total: row.get("meko_calls"),
+            nebius_calls_total: row.get("nebius_calls"),
+            nebius_input_tokens: row.get("neb_in"),
+            nebius_output_tokens: row.get("neb_out"),
             gemini_calls_total: row.get("gemini_calls"),
             gemini_input_tokens: row.get("gem_in"),
             gemini_output_tokens: row.get("gem_out"),

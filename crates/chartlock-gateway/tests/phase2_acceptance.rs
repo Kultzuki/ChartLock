@@ -710,3 +710,1134 @@ async fn phase2_deterministic_inflight_race_prevents_stale_commit() {
         .unwrap();
     assert_eq!(v1_still.status, "superseded");
 }
+
+#[tokio::test]
+async fn phase2_repair_withdrawn_evidence_cannot_return_and_new_source_needs_review() {
+    use chartlock_core::sha256_hex;
+    use chartlock_llm::{ExtractionResult, LlmClient, LlmError};
+    use chrono::NaiveDate;
+
+    // Stubborn mock LLM that ignores the signed addendum and always returns the withdrawn v1 citation.
+    struct StubbornV1Llm;
+    #[async_trait::async_trait]
+    impl LlmClient for StubbornV1Llm {
+        async fn extract_clinical_discrepancy(
+            &self,
+            patient_id: &str,
+            docs: &[chartlock_core::ClinicalDocument],
+        ) -> Result<ExtractionResult, LlmError> {
+            let pcp = docs
+                .iter()
+                .find(|d| d.document_id == "doc-p101-pcp-01")
+                .unwrap();
+            let er = docs
+                .iter()
+                .find(|d| d.document_id == "doc-p101-er-01")
+                .unwrap();
+            Ok(ExtractionResult {
+                candidate: chartlock_core::CandidateClinicalExtraction {
+                    patient_id: patient_id.to_string(),
+                    subject: "patient".to_string(),
+                    discrepancy_detected: true,
+                    earlier_doc_id: pcp.document_id.clone(),
+                    earlier_doc_version: pcp.version,
+                    earlier_date: pcp.observed_on,
+                    earlier_quote:
+                        "Allergies reviewed: No known drug allergies reported at today's visit."
+                            .to_string(),
+                    later_doc_id: er.document_id.clone(),
+                    later_doc_version: er.version,
+                    later_date: er.observed_on,
+                    later_quote: "Patient reports developing a diffuse maculopapular rash two days after taking oral penicillin in 2024; reaction was not formally evaluated or confirmed.".to_string(),
+                    kind: "reported_reaction".to_string(),
+                    substance: "penicillin".to_string(),
+                    manifestation: "rash".to_string(),
+                    verification: "unconfirmed".to_string(),
+                    summary: "Stubborn model re-extracting withdrawn ER note.".to_string(),
+                },
+                provider: "stubborn-test".to_string(),
+                model: "stubborn-v1".to_string(),
+                input_tokens: 0,
+                output_tokens: 0,
+                latency_ms: 1,
+            })
+        }
+    }
+
+    // Part A: Publish v1 -> approve & verify withdrawal v2 -> unchanged notes (even with stubborn LLM,
+    // retries, and restart) MUST NOT produce a new positive draft or publication.
+    let (cfg, owner, app_db, pub_db, meko) = setup_fixture_env().await;
+    let (clinician, pharmacist, _, clinical, pharmacy, _, publisher, fact_v1, _, _, _) =
+        run_v1_baseline(&cfg, &app_db, &pub_db, &meko).await;
+
+    clinical
+        .load_signed_addendum(&clinician, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+    let w_v2 = clinical
+        .propose_correction_withdrawal(&clinician, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &clinician,
+            "P-101",
+            &w_v2.fact_id,
+            w_v2.version,
+            true,
+            Some("Verified family-history attribution error"),
+            &w_v2.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+
+    let (after_w, _) = pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(after_w.outcome, PharmacyOutcome::HistoryUnresolved);
+
+    // 1. Standard fixture LLM extraction on unchanged notes MUST fail server-side
+    let reextract = clinical.run_clinical_extraction(&clinician, "P-101").await;
+    assert!(
+        matches!(reextract, Err(GatewayError::Validation(_))),
+        "unchanged withdrawn notes must be rejected server-side, got: {reextract:?}"
+    );
+
+    // 2. Even a stubborn model ignoring the addendum MUST be rejected server-side
+    let stubborn_clinical = ClinicalGateway::new(
+        app_db.clone(),
+        Arc::new(StubbornV1Llm),
+        meko.clone(),
+        RuntimeMode::Fixture,
+    );
+    let stubborn_res = stubborn_clinical
+        .run_clinical_extraction(&clinician, "P-101")
+        .await;
+    assert!(matches!(stubborn_res, Err(GatewayError::Validation(_))));
+
+    // 3. Zero new fact versions or outbox jobs created, and restart + retry stays HistoryUnresolved
+    let versions_after = app_db
+        .list_all_fact_versions("P-101", "clinical")
+        .await
+        .unwrap();
+    assert_eq!(versions_after.len(), 2);
+    assert!(publisher.process_next_outbox_job().await.unwrap().is_none());
+
+    let restarted_pool = PgPool::connect(&cfg.database_url).await.unwrap();
+    let restarted_db = DbRepo::new(restarted_pool);
+    let restarted_clinical = ClinicalGateway::new(
+        restarted_db.clone(),
+        Arc::new(FixtureLlmClient),
+        meko.clone(),
+        RuntimeMode::Fixture,
+    );
+    let restarted_pharmacy =
+        PharmacyGateway::new(restarted_db.clone(), meko.clone(), RuntimeMode::Fixture);
+    assert!(matches!(
+        restarted_clinical
+            .run_clinical_extraction(&clinician, "P-101")
+            .await,
+        Err(GatewayError::Validation(_))
+    ));
+    let (after_restart, _) = restarted_pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(after_restart.outcome, PharmacyOutcome::HistoryUnresolved);
+    assert_eq!(after_restart.fact_version, Some(w_v2.version));
+
+    // Part B: Materially new authorized source (doc-p101-er-01 v2) IS allowed to create a fresh
+    // pending_review draft, still requires fresh human review, and preserves immutable v1/v2 history.
+    let v1_snapshot_before: String = sqlx::query_scalar(
+        "SELECT to_jsonb(f)::text FROM fact_versions f WHERE fact_id = 'F-101-01' AND version = 1",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    let new_er_content = "Emergency Department Follow-Up Intake (Synthetic v2)\nDate: 2026-10-08\nMedication & Reaction History: Patient reports developing a diffuse maculopapular rash two days after taking oral penicillin in 2024; reaction was not formally evaluated or confirmed.\nFollow-up verification: Patient independently reconfirmed personal reaction history during pharmacy reconciliation follow-up.\n";
+    let new_er_doc = chartlock_core::ClinicalDocument {
+        document_id: "doc-p101-er-01".to_string(),
+        patient_id: "P-101".to_string(),
+        version: 2,
+        doc_type: "emergency_intake_note".to_string(),
+        title: "Emergency Department Follow-Up Note (v2)".to_string(),
+        observed_on: NaiveDate::from_ymd_opt(2026, 10, 8).unwrap(),
+        content: new_er_content.to_string(),
+        content_sha256: sha256_hex(new_er_content.as_bytes()),
+        private_marker_present: false,
+    };
+    app_db.insert_clinical_document(&new_er_doc).await.unwrap();
+
+    let new_draft = clinical
+        .run_clinical_extraction(&clinician, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(new_draft.status, "pending_review");
+    assert!(!new_draft.is_withdrawal);
+    assert_eq!(new_draft.source_doc_version, 2);
+    assert_eq!(new_draft.supersedes_version, Some(w_v2.version));
+
+    // Must NOT auto-publish; fresh Pharmacy check STILL stays HistoryUnresolved before human approval
+    assert!(publisher.process_next_outbox_job().await.unwrap().is_none());
+    let (still_unresolved, _) = pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(still_unresolved.outcome, PharmacyOutcome::HistoryUnresolved);
+
+    // Immutable historical v1 fact row is completely unchanged
+    let v1_snapshot_after: String = sqlx::query_scalar(
+        "SELECT to_jsonb(f)::text FROM fact_versions f WHERE fact_id = 'F-101-01' AND version = 1",
+    )
+    .fetch_one(&owner)
+    .await
+    .unwrap();
+    assert_eq!(v1_snapshot_before, v1_snapshot_after);
+
+    // Part C: Pre-correction positive draft created BEFORE withdrawal and submitted AFTERWARD
+    // MUST be rejected under the approval lock (both while pending and after verified withdrawal).
+    let (cfg2, _, db2, pub_db2, meko2) = setup_fixture_env().await;
+    let (clin2, pharm2, _, c_gw2, p_gw2, _, pub_gw2, f_v1, _, _, _) =
+        run_v1_baseline(&cfg2, &db2, &pub_db2, &meko2).await;
+    let mut pre_correction_draft = f_v1.clone();
+    pre_correction_draft.status = "pending_review".to_string();
+    pre_correction_draft.receipt = "R-P101-PRE-CORR".to_string();
+    let pre_draft_v2 = db2.save_proposal(pre_correction_draft).await.unwrap();
+    assert_eq!(pre_draft_v2.version, 2);
+    assert_eq!(pre_draft_v2.status, "pending_review");
+
+    c_gw2
+        .load_signed_addendum(&clin2, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+    let w_v3 = c_gw2
+        .propose_correction_withdrawal(&clin2, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(w_v3.version, 3);
+    c_gw2
+        .submit_disclosure_decision(
+            &clin2,
+            "P-101",
+            &w_v3.fact_id,
+            w_v3.version,
+            true,
+            None,
+            &w_v3.review.digest,
+        )
+        .await
+        .unwrap();
+
+    // Attempting to approve pre-correction draft v2 while withdrawal v3 is pending MUST fail StaleSource
+    let stale_submit_pending = c_gw2
+        .submit_disclosure_decision(
+            &clin2,
+            "P-101",
+            &pre_draft_v2.fact_id,
+            pre_draft_v2.version,
+            true,
+            None,
+            &pre_draft_v2.review.digest,
+        )
+        .await;
+    assert!(
+        matches!(stale_submit_pending, Err(GatewayError::StaleSource(_))),
+        "pre-correction draft must be rejected while withdrawal is pending: {stale_submit_pending:?}"
+    );
+
+    // Publish withdrawal v3, then attempt again -> STILL rejected as StaleSource
+    assert_eq!(
+        pub_gw2
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+    let stale_submit_after = c_gw2
+        .submit_disclosure_decision(
+            &clin2,
+            "P-101",
+            &pre_draft_v2.fact_id,
+            pre_draft_v2.version,
+            true,
+            None,
+            &pre_draft_v2.review.digest,
+        )
+        .await;
+    assert!(matches!(
+        stale_submit_after,
+        Err(GatewayError::StaleSource(_))
+    ));
+    assert!(
+        db2.get_outbox_by_fact(&pre_draft_v2.fact_id, pre_draft_v2.version)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (final_eval, _) = p_gw2
+        .reconcile_fresh_session(&pharm2, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(final_eval.outcome, PharmacyOutcome::HistoryUnresolved);
+    let _ = fact_v1;
+}
+
+#[tokio::test]
+async fn phase2_repair_replay_verifies_displayed_content_and_provenance() {
+    let (cfg, owner, app_db, pub_db, meko) = setup_fixture_env().await;
+    let (
+        clinician,
+        pharmacist,
+        billing_user,
+        clinical,
+        pharmacy,
+        billing,
+        publisher,
+        _,
+        pharm_v1_id,
+        handoff_v1_id,
+        billing_dec_id,
+    ) = run_v1_baseline(&cfg, &app_db, &pub_db, &meko).await;
+
+    clinical
+        .load_signed_addendum(&clinician, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+    let w = clinical
+        .propose_correction_withdrawal(&clinician, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &clinician,
+            "P-101",
+            &w.fact_id,
+            w.version,
+            true,
+            None,
+            &w.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+
+    let meko_calls_before = meko.call_count();
+
+    // 1. Legitimate unchanged historical handoff, pharmacy alert, and billing record all verify cleanly
+    let legit_handoff = clinical
+        .replay_decision(&clinician, "P-101", handoff_v1_id)
+        .await
+        .unwrap();
+    assert!(legit_handoff.is_historical);
+    assert!(legit_handoff.verified_integrity);
+    assert!(!legit_handoff.live_inference_used);
+    assert!(!legit_handoff.fresh_retrieval_used);
+    let legit_pharm = pharmacy
+        .replay_decision(&pharmacist, "P-101", pharm_v1_id)
+        .await
+        .unwrap();
+    assert!(legit_pharm.is_historical && legit_pharm.verified_integrity);
+    let legit_billing = billing
+        .replay_decision(&billing_user, "P-101", billing_dec_id)
+        .await
+        .unwrap();
+    assert!(!legit_billing.is_historical && legit_billing.verified_integrity);
+    assert_eq!(meko.call_count(), meko_calls_before);
+
+    // 2. Non-owner chartlock_app role is DENIED from mutating fixed decision columns or decision_integrity
+    let mut app_tx = app_db.begin_scoped_tx("P-101", "clinical").await.unwrap();
+    assert!(
+        sqlx::query(
+            "UPDATE decisions SET evidence_snapshot_json = '{}'::jsonb WHERE decision_id = $1"
+        )
+        .bind(handoff_v1_id)
+        .execute(&mut *app_tx)
+        .await
+        .is_err(),
+        "chartlock_app must not have UPDATE privileges on fixed decision columns"
+    );
+    app_tx.rollback().await.unwrap();
+
+    let mut int_tx = app_db.begin_scoped_tx("P-101", "clinical").await.unwrap();
+    assert!(
+        sqlx::query("UPDATE decision_integrity SET seal_sha256 = 'forged' WHERE decision_id = $1")
+            .bind(handoff_v1_id)
+            .execute(&mut *int_tx)
+            .await
+            .is_err(),
+        "decision_integrity must be immutable"
+    );
+    int_tx.rollback().await.unwrap();
+
+    // 3. Owner-level corruption of displayed snapshot text MUST fail replay verification
+    let orig_snapshot: serde_json::Value =
+        sqlx::query_scalar("SELECT evidence_snapshot_json FROM decisions WHERE decision_id = $1")
+            .bind(handoff_v1_id)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE decisions SET evidence_snapshot_json = jsonb_set(evidence_snapshot_json, '{note}', to_jsonb('changed after storage'::text)) WHERE decision_id = $1")
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    let altered_text_res = clinical
+        .replay_decision(&clinician, "P-101", handoff_v1_id)
+        .await;
+    assert!(
+        matches!(altered_text_res, Err(GatewayError::Validation(_))),
+        "modified handoff text must fail verification, got: {altered_text_res:?}"
+    );
+    sqlx::query("UPDATE decisions SET evidence_snapshot_json = $1 WHERE decision_id = $2")
+        .bind(&orig_snapshot)
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    // 4. Owner-level corruption of rule_version MUST fail replay verification
+    sqlx::query("UPDATE decisions SET rule_version = '9.9' WHERE decision_id = $1")
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await,
+        Err(GatewayError::Validation(_))
+    ));
+    sqlx::query("UPDATE decisions SET rule_version = '1.0' WHERE decision_id = $1")
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    // 5. Missing fact_digest MUST fail replay verification (never treated as verified)
+    let orig_digest: String =
+        sqlx::query_scalar("SELECT fact_digest FROM decisions WHERE decision_id = $1")
+            .bind(handoff_v1_id)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE decisions SET fact_digest = NULL WHERE decision_id = $1")
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await,
+        Err(GatewayError::Validation(_))
+    ));
+    sqlx::query("UPDATE decisions SET fact_digest = $1 WHERE decision_id = $2")
+        .bind(&orig_digest)
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    // Verify restored legitimate history still verifies cleanly
+    assert!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await
+            .unwrap()
+            .verified_integrity
+    );
+
+    // 6. Pre-existing snapshot with missing integrity seal MUST NOT be marked verified
+    sqlx::query("DELETE FROM decision_integrity WHERE decision_id = $1")
+        .bind(handoff_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await,
+        Err(GatewayError::Validation(_))
+    ));
+
+    assert_eq!(
+        meko.call_count(),
+        meko_calls_before,
+        "Replay verification paths must make zero Meko calls"
+    );
+}
+
+#[tokio::test]
+async fn phase2_repair_replay_authorization_auditing_all_roles_and_fail_closed() {
+    let (cfg, owner, app_db, pub_db, meko) = setup_fixture_env().await;
+    let (
+        clinician,
+        pharmacist,
+        billing_user,
+        clinical,
+        pharmacy,
+        billing,
+        _,
+        _,
+        pharm_v1_id,
+        handoff_v1_id,
+        billing_dec_id,
+    ) = run_v1_baseline(&cfg, &app_db, &pub_db, &meko).await;
+
+    let unknown_id = Uuid::new_v4();
+
+    // 1. Billing denied on Clinical handoff, Pharmacy alert, and unknown ID -> all generic Forbidden + audited "denied"
+    for target in [handoff_v1_id, pharm_v1_id, unknown_id] {
+        let err = billing
+            .replay_decision(&billing_user, "P-101", target)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GatewayError::Forbidden(ref m) if m == "Access denied"));
+        assert!(!err.to_string().contains("Priya"));
+        assert!(!err.to_string().contains("penicillin"));
+        assert!(!err.to_string().contains(&target.to_string()));
+    }
+    let billing_replay_results: Vec<String> = app_db
+        .list_audit_events("P-101", &billing_user)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "replay_historical_decision")
+        .map(|e| e.result)
+        .collect();
+    assert_eq!(billing_replay_results, vec!["denied", "denied", "denied"]);
+
+    // 2. Pharmacy denied on Clinical handoff, Billing decision, and unknown ID -> all audited "denied"
+    for target in [handoff_v1_id, billing_dec_id, unknown_id] {
+        let err = pharmacy
+            .replay_decision(&pharmacist, "P-101", target)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GatewayError::Forbidden(ref m) if m == "Access denied"));
+    }
+    let pharm_replay_results: Vec<String> = app_db
+        .list_audit_events("P-101", &pharmacist)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "replay_historical_decision")
+        .map(|e| e.result)
+        .collect();
+    assert_eq!(pharm_replay_results, vec!["denied", "denied", "denied"]);
+
+    // 3. Clinical denied on Billing decision and unknown ID, allowed on own handoff, verification_failed on tampered decision
+    for target in [billing_dec_id, unknown_id] {
+        let err = clinical
+            .replay_decision(&clinician, "P-101", target)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, GatewayError::Forbidden(ref m) if m == "Access denied"));
+    }
+    assert!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await
+            .unwrap()
+            .verified_integrity
+    );
+    sqlx::query("UPDATE decisions SET rule_version = 'tampered' WHERE decision_id = $1")
+        .bind(pharm_v1_id)
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        clinical
+            .replay_decision(&clinician, "P-101", pharm_v1_id)
+            .await,
+        Err(GatewayError::Validation(_))
+    ));
+
+    // 4. Expired assignment -> denied and audited
+    sqlx::query("UPDATE assignments SET valid_until = NOW() - INTERVAL '1 minute' WHERE principal_id = 'clinician_1'")
+        .execute(&owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await,
+        Err(GatewayError::Forbidden(ref m)) if m == "Access denied"
+    ));
+    sqlx::query("UPDATE assignments SET valid_until = NOW() + INTERVAL '30 days' WHERE principal_id = 'clinician_1'")
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    // 5. Revoked session -> denied and audited
+    app_db.revoke_session(clinician.session_id).await.unwrap();
+    assert!(matches!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await,
+        Err(GatewayError::Forbidden(ref m)) if m == "Access denied"
+    ));
+
+    // Verify all clinical replay outcomes in DB (most recent first):
+    // revoked("denied"), expired("denied"), tampered("verification_failed"), own("allowed"), unknown("denied"), billing("denied")
+    let (fresh_clinician, _) = app_db
+        .create_session("clinician_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let clin_replay_results: Vec<String> = app_db
+        .list_audit_events("P-101", &fresh_clinician)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.action == "replay_historical_decision")
+        .map(|e| e.result)
+        .collect();
+    assert_eq!(
+        clin_replay_results,
+        vec![
+            "denied",
+            "denied",
+            "verification_failed",
+            "allowed",
+            "denied",
+            "denied"
+        ]
+    );
+
+    // 6. Fail-closed if mandatory replay auditing fails
+    sqlx::query(
+        "CREATE OR REPLACE FUNCTION fail_replay_audit() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF NEW.action = 'replay_historical_decision' THEN
+                 RAISE EXCEPTION 'simulated audit store outage';
+             END IF;
+             RETURN NEW;
+         END $$",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER trg_fail_replay_audit BEFORE INSERT ON audit_events
+             FOR EACH ROW EXECUTE FUNCTION fail_replay_audit()",
+    )
+    .execute(&owner)
+    .await
+    .unwrap();
+    assert!(
+        clinical
+            .replay_decision(&fresh_clinician, "P-101", handoff_v1_id)
+            .await
+            .is_err(),
+        "replay must fail closed when mandatory audit write fails"
+    );
+    sqlx::query("DROP TRIGGER trg_fail_replay_audit ON audit_events")
+        .execute(&owner)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn phase2_repair_what_changed_and_billing_no_invented_work() {
+    let (cfg, _, app_db, pub_db, meko) = setup_fixture_env().await;
+    let (clinician, _) = app_db
+        .create_session("clinician_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let (pharmacist, _) = app_db
+        .create_session("pharmacist_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let (billing_user, _) = app_db
+        .create_session("billing_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let clinical = ClinicalGateway::new(
+        app_db.clone(),
+        Arc::new(FixtureLlmClient),
+        meko.clone(),
+        RuntimeMode::Fixture,
+    );
+    let pharmacy = PharmacyGateway::new(app_db.clone(), meko.clone(), RuntimeMode::Fixture);
+    let billing = BillingGateway::with_mode(app_db.clone(), RuntimeMode::Fixture);
+    let publisher = PublisherGateway::new(pub_db, meko, RuntimeMode::Fixture);
+
+    // Publish v1 and load addendum BEFORE any Pharmacy, Clinical handoff, or Billing decision exists
+    let f = clinical
+        .run_clinical_extraction(&clinician, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &clinician,
+            "P-101",
+            &f.fact_id,
+            f.version,
+            true,
+            None,
+            &f.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+    clinical
+        .load_signed_addendum(&clinician, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+
+    let empty_view = clinical.load_workspace(&clinician, "P-101").await.unwrap();
+    assert!(empty_view.recent_decisions.is_empty());
+    assert!(
+        app_db
+            .list_decisions("P-101", Role::Billing)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Clinical workspace must NEVER expose Billing claim IDs or invent non-existent decisions
+    let clinical_json = serde_json::to_string(&empty_view).unwrap();
+    assert!(
+        !clinical_json.contains("CLM-101-8842"),
+        "Clinical workspace must not expose Billing claim IDs"
+    );
+
+    let row = |key: &str| {
+        empty_view
+            .what_changed
+            .rows
+            .iter()
+            .find(|r| r.item_key == key)
+            .unwrap()
+    };
+    assert_eq!(row("pharmacy_alert").before_status, "Not run");
+    assert_eq!(row("pharmacy_alert").after_status, "No prior alert");
+    assert!(!row("pharmacy_alert").replayable);
+    assert_eq!(row("clinical_handoff").before_status, "Not created");
+    assert_eq!(row("clinical_handoff").after_status, "No prior handoff");
+    assert!(!row("clinical_handoff").replayable);
+    assert_eq!(row("billing_claim").label, "Billing records");
+    assert_eq!(row("billing_claim").before_status, "Restricted to Billing");
+    assert_eq!(row("billing_claim").after_status, "Verify in Billing");
+
+    // Now populate genuine Billing, Pharmacy, and Clinical handoff decisions and run correction
+    let billing_before = billing
+        .load_workspace(&billing_user, "P-101")
+        .await
+        .unwrap();
+    let billing_id_before = billing_before.latest_decision.unwrap().decision_id;
+    assert_eq!(billing_before.decision_status.as_deref(), Some("current"));
+    assert_eq!(billing_before.dependency_count, 0);
+    assert_eq!(billing_before.observed_lookup_count, 1);
+    assert!(billing_before.independent_of_clinical_records);
+
+    let (eval_v1, _) = pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(eval_v1.outcome, PharmacyOutcome::ReviewRequired);
+    let handoff_v1 = clinical
+        .create_clinical_handoff(&clinician, "P-101")
+        .await
+        .unwrap();
+
+    let w = clinical
+        .propose_correction_withdrawal(&clinician, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &clinician,
+            "P-101",
+            &w.fact_id,
+            w.version,
+            true,
+            None,
+            &w.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+
+    // Check Pharmacy gap state after verified withdrawal and BEFORE fresh Pharmacy check
+    let pharm_gap = pharmacy.load_workspace(&pharmacist, "P-101").await.unwrap();
+    assert!(pharm_gap.recheck_required);
+    assert!(pharm_gap.latest_evaluation.is_none());
+    assert!(pharm_gap.current_decision.is_none());
+    assert!(pharm_gap.latest_outdated_decision.is_some());
+
+    let (eval_v2, _) = pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(eval_v2.outcome, PharmacyOutcome::HistoryUnresolved);
+    let handoff_v2 = clinical
+        .create_clinical_handoff(&clinician, "P-101")
+        .await
+        .unwrap();
+
+    // Populated What changed? reflects actual dependency links and still omits claim ID
+    let populated_view = clinical.load_workspace(&clinician, "P-101").await.unwrap();
+    assert!(
+        !serde_json::to_string(&populated_view)
+            .unwrap()
+            .contains("CLM-101-8842")
+    );
+    let prow = |key: &str| {
+        populated_view
+            .what_changed
+            .rows
+            .iter()
+            .find(|r| r.item_key == key)
+            .unwrap()
+    };
+    assert_eq!(prow("pharmacy_alert").after_status, "Outdated (re-checked)");
+    assert!(prow("pharmacy_alert").replayable);
+    assert_eq!(prow("clinical_handoff").after_status, "Outdated");
+    assert_eq!(
+        prow("clinical_handoff").decision_id,
+        Some(handoff_v1.decision_id)
+    );
+    assert_eq!(
+        prow("revised_handoff").decision_id,
+        Some(handoff_v2.decision_id)
+    );
+
+    // Billing compares the exact same independent claim decision before and after correction
+    let billing_after = billing
+        .load_workspace(&billing_user, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(
+        billing_after.latest_decision.unwrap().decision_id,
+        billing_id_before
+    );
+    assert_eq!(billing_after.decision_status.as_deref(), Some("current"));
+    assert_eq!(billing_after.dependency_count, 0);
+    assert_eq!(billing_after.observed_lookup_count, 2);
+    assert!(billing_after.independent_of_clinical_records);
+}
+
+#[tokio::test]
+async fn phase2_repair_current_handoff_and_what_changed_survive_activity_pagination() {
+    let (cfg, _, app_db, pub_db, meko) = setup_fixture_env().await;
+    let (
+        clinician,
+        pharmacist,
+        billing_user,
+        clinical,
+        pharmacy,
+        billing,
+        publisher,
+        _,
+        _,
+        handoff_v1_id,
+        billing_dec_id,
+    ) = run_v1_baseline(&cfg, &app_db, &pub_db, &meko).await;
+
+    assert_eq!(
+        clinical
+            .load_workspace(&clinician, "P-101")
+            .await
+            .unwrap()
+            .current_handoff
+            .unwrap()
+            .decision_id,
+        handoff_v1_id
+    );
+
+    // Generate 26 subsequent Pharmacy decisions (exceeding LIMIT 25 on list_decisions)
+    for _ in 0..26 {
+        let (eval, _) = pharmacy
+            .reconcile_fresh_session(&pharmacist, "P-101")
+            .await
+            .unwrap();
+        assert_eq!(eval.outcome, PharmacyOutcome::ReviewRequired);
+    }
+
+    // Recent activity list stays bounded to 25, while exact scoped current handoff survives!
+    let view = clinical.load_workspace(&clinician, "P-101").await.unwrap();
+    assert_eq!(view.recent_decisions.len(), 25);
+    assert_eq!(
+        view.current_handoff.map(|h| h.decision_id),
+        Some(handoff_v1_id),
+        "current handoff must remain visible beyond recent activity pagination"
+    );
+    assert!(view.current_pharmacy_decision.is_some());
+    assert!(
+        clinical
+            .replay_decision(&clinician, "P-101", handoff_v1_id)
+            .await
+            .unwrap()
+            .verified_integrity
+    );
+
+    // Withdrawal still finds and invalidates handoff_v1_id and reports it in What changed?
+    clinical
+        .load_signed_addendum(&clinician, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+    let w = clinical
+        .propose_correction_withdrawal(&clinician, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &clinician,
+            "P-101",
+            &w.fact_id,
+            w.version,
+            true,
+            None,
+            &w.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+
+    // 26 more fresh Pharmacy checks after withdrawal -> outdated history & current billing still exact!
+    for _ in 0..26 {
+        let (eval, _) = pharmacy
+            .reconcile_fresh_session(&pharmacist, "P-101")
+            .await
+            .unwrap();
+        assert_eq!(eval.outcome, PharmacyOutcome::HistoryUnresolved);
+    }
+
+    let post_view = clinical.load_workspace(&clinician, "P-101").await.unwrap();
+    let handoff_row = post_view
+        .what_changed
+        .rows
+        .iter()
+        .find(|r| r.item_key == "clinical_handoff")
+        .unwrap();
+    assert_eq!(handoff_row.after_status, "Outdated");
+    assert_eq!(handoff_row.decision_id, Some(handoff_v1_id));
+
+    let pharm_ws = pharmacy.load_workspace(&pharmacist, "P-101").await.unwrap();
+    assert!(pharm_ws.current_decision.is_some());
+    assert!(pharm_ws.latest_outdated_decision.is_some());
+
+    let billing_ws = billing
+        .load_workspace(&billing_user, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(
+        billing_ws.latest_decision.unwrap().decision_id,
+        billing_dec_id
+    );
+}
+
+#[tokio::test]
+async fn phase2_repair_decision_and_audit_atomic_rollback_and_retry() {
+    let (cfg, owner, app_db, pub_db, meko) = setup_fixture_env().await;
+    let (clinician, _) = app_db
+        .create_session("clinician_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let (pharmacist, _) = app_db
+        .create_session("pharmacist_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let (billing_user, _) = app_db
+        .create_session("billing_1", &cfg.session_secret)
+        .await
+        .unwrap();
+    let clinical = ClinicalGateway::new(
+        app_db.clone(),
+        Arc::new(FixtureLlmClient),
+        meko.clone(),
+        RuntimeMode::Fixture,
+    );
+    let pharmacy = PharmacyGateway::new(app_db.clone(), meko.clone(), RuntimeMode::Fixture);
+    let billing = BillingGateway::with_mode(app_db.clone(), RuntimeMode::Fixture);
+    let publisher = PublisherGateway::new(pub_db, meko, RuntimeMode::Fixture);
+
+    // Publish v1 so Pharmacy and Clinical handoff can be tested
+    let f = clinical
+        .run_clinical_extraction(&clinician, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &clinician,
+            "P-101",
+            &f.fact_id,
+            f.version,
+            true,
+            None,
+            &f.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+
+    // Helper: inject an audit write failure for a specific action, verify zero orphaned rows,
+    // clear trigger, and verify clean retry succeeds with both decision + audit.
+    let install_fault = |pool: PgPool, action: &'static str| async move {
+        let fn_sql = format!(
+            "CREATE OR REPLACE FUNCTION fail_audit_for_action() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 IF NEW.action = '{action}' THEN
+                     RAISE EXCEPTION 'injected audit write failure for {action}';
+                 END IF;
+                 RETURN NEW;
+             END $$"
+        );
+        sqlx::query(&fn_sql).execute(&pool).await.unwrap();
+        sqlx::query("DROP TRIGGER IF EXISTS trg_fail_audit_for_action ON audit_events")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TRIGGER trg_fail_audit_for_action BEFORE INSERT ON audit_events
+                 FOR EACH ROW EXECUTE FUNCTION fail_audit_for_action()",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+
+    // 1. Pharmacy reconciliation rolls back atomically on audit failure, then succeeds on retry
+    install_fault(owner.clone(), "reconcile_order").await;
+    assert!(
+        pharmacy
+            .reconcile_fresh_session(&pharmacist, "P-101")
+            .await
+            .is_err()
+    );
+    let count_after_pharm_fail: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decisions")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        count_after_pharm_fail, 0,
+        "failed pharmacy audit must roll back decision insert"
+    );
+    let int_after_pharm_fail: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM decision_integrity")
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+    assert_eq!(int_after_pharm_fail, 0);
+    let deps_after_pharm_fail: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM decision_dependencies")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(deps_after_pharm_fail, 0);
+    sqlx::query("DROP TRIGGER trg_fail_audit_for_action ON audit_events")
+        .execute(&owner)
+        .await
+        .unwrap();
+    let (pharm_ok, _) = pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(pharm_ok.outcome, PharmacyOutcome::ReviewRequired);
+
+    // 2. Clinical handoff rolls back atomically on audit failure, then succeeds on retry
+    install_fault(owner.clone(), "prepare_clinical_handoff").await;
+    assert!(
+        clinical
+            .create_clinical_handoff(&clinician, "P-101")
+            .await
+            .is_err()
+    );
+    let clin_decisions_after_fail: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM decisions WHERE role = 'clinical'")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        clin_decisions_after_fail, 0,
+        "failed handoff audit must roll back decision insert"
+    );
+    sqlx::query("DROP TRIGGER trg_fail_audit_for_action ON audit_events")
+        .execute(&owner)
+        .await
+        .unwrap();
+    let handoff_ok = clinical
+        .create_clinical_handoff(&clinician, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(handoff_ok.status, "current");
+
+    // 3. Billing claim decision rolls back atomically on audit failure, then succeeds on retry
+    install_fault(owner.clone(), "read_claim_status").await;
+    assert!(
+        billing
+            .load_workspace(&billing_user, "P-101")
+            .await
+            .is_err()
+    );
+    let bill_decisions_after_fail: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM decisions WHERE role = 'billing'")
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+    assert_eq!(
+        bill_decisions_after_fail, 0,
+        "failed billing audit must roll back decision insert"
+    );
+    sqlx::query("DROP TRIGGER trg_fail_audit_for_action ON audit_events")
+        .execute(&owner)
+        .await
+        .unwrap();
+    let billing_ok = billing
+        .load_workspace(&billing_user, "P-101")
+        .await
+        .unwrap();
+    assert!(billing_ok.latest_decision.is_some());
+    assert_eq!(billing_ok.dependency_count, 0);
+}

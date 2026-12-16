@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-2");
+const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-4/regressions");
 const PRIVATE_MARKER = "PRIVATE-SYNTH-P101-MARKER-7429";
 
 async function assertNoHorizontalOverflow(page: Page, label: string) {

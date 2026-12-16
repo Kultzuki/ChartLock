@@ -47,25 +47,73 @@ pub fn evaluate_medication_order(
     let reference_citation = "DailyMed Amoxicillin/Clavulanate Prescribing Information; CDC Penicillin Allergy Evaluation Guidelines (RULE-BETA-LACTAM-V1)".to_string();
 
     match active_shared_fact {
-        None => MedicationRuleEvaluation {
-            rule_id: BETA_LACTAM_RULE_ID.to_string(),
-            rule_version: BETA_LACTAM_RULE_VERSION.to_string(),
-            order_id: order.order_id.clone(),
-            drug_name: order.drug_name.clone(),
-            mapped_ingredient: mapping.map(|(i, _)| i.to_string()),
-            mapped_class: mapping.map(|(_, c)| c.to_string()),
-            outcome: PharmacyOutcome::HistoryUnresolved,
-            fact_id: None,
-            fact_version: None,
-            fact_digest: None,
-            fact_verification: None,
-            opaque_receipt: None,
-            reference_citation,
-            explanation: "Authorized shared-care lookup succeeded with no approved reaction history available. An empty lookup cannot establish that the patient has no allergies or that this order is safe.".to_string(),
-            human_review_required: true,
-            prescribing_or_clearance_issued: false,
-        },
+        None => {
+            if mapping.is_none() {
+                return MedicationRuleEvaluation {
+                    rule_id: BETA_LACTAM_RULE_ID.to_string(),
+                    rule_version: BETA_LACTAM_RULE_VERSION.to_string(),
+                    order_id: order.order_id.clone(),
+                    drug_name: order.drug_name.clone(),
+                    mapped_ingredient: None,
+                    mapped_class: None,
+                    outcome: PharmacyOutcome::MappingUnresolved,
+                    fact_id: None,
+                    fact_version: None,
+                    fact_digest: None,
+                    fact_verification: None,
+                    opaque_receipt: None,
+                    reference_citation,
+                    explanation: format!(
+                        "Product '{}' could not be mapped to a reviewed active ingredient or drug class. No ingredient was invented and no medication clearance was issued; pharmacist verification is required.",
+                        order.drug_name
+                    ),
+                    human_review_required: true,
+                    prescribing_or_clearance_issued: false,
+                };
+            }
+            MedicationRuleEvaluation {
+                rule_id: BETA_LACTAM_RULE_ID.to_string(),
+                rule_version: BETA_LACTAM_RULE_VERSION.to_string(),
+                order_id: order.order_id.clone(),
+                drug_name: order.drug_name.clone(),
+                mapped_ingredient: mapping.map(|(i, _)| i.to_string()),
+                mapped_class: mapping.map(|(_, c)| c.to_string()),
+                outcome: PharmacyOutcome::HistoryUnresolved,
+                fact_id: None,
+                fact_version: None,
+                fact_digest: None,
+                fact_verification: None,
+                opaque_receipt: None,
+                reference_citation,
+                explanation: "Authorized shared-care lookup succeeded with no approved reaction history available. An empty lookup cannot establish that the patient has no allergies or that this order is safe.".to_string(),
+                human_review_required: true,
+                prescribing_or_clearance_issued: false,
+            }
+        }
         Some((fact, digest)) => {
+            if mapping.is_none() {
+                return MedicationRuleEvaluation {
+                    rule_id: BETA_LACTAM_RULE_ID.to_string(),
+                    rule_version: BETA_LACTAM_RULE_VERSION.to_string(),
+                    order_id: order.order_id.clone(),
+                    drug_name: order.drug_name.clone(),
+                    mapped_ingredient: None,
+                    mapped_class: None,
+                    outcome: PharmacyOutcome::MappingUnresolved,
+                    fact_id: Some(fact.fact_id.clone()),
+                    fact_version: Some(fact.version),
+                    fact_digest: Some(digest.to_string()),
+                    fact_verification: Some(fact.verification.clone()),
+                    opaque_receipt: Some(fact.receipt.clone()),
+                    reference_citation,
+                    explanation: format!(
+                        "Product '{}' is unmapped in the reviewed formulary table. ChartLock refuses to invent an ingredient mapping or issue clearance; manual pharmacist review is required.",
+                        order.drug_name
+                    ),
+                    human_review_required: true,
+                    prescribing_or_clearance_issued: false,
+                };
+            }
             if fact.kind == "reaction_withdrawn" || fact.verification == "entered_in_error" {
                 return MedicationRuleEvaluation {
                     rule_id: BETA_LACTAM_RULE_ID.to_string(),

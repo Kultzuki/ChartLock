@@ -1,4 +1,5 @@
 import type {
+  AccessComparisonView,
   AuditEventView,
   AuthenticatedPrincipal,
   BillingClaim,
@@ -6,13 +7,17 @@ import type {
   ClinicalDocument,
   ClinicalWorkspaceView,
   DecisionRecord,
+  DecisionTimelineView,
+  EvidenceChecksView,
   FactVersionRecord,
   HealthStatus,
   HistoricalReplayView,
   MedicationRuleEvaluation,
+  PatientProfile,
   PharmacyWorkspaceView,
   PolicyDenialReceipt,
   RuntimeMode,
+  VerifiedArtifactDownload,
 } from "./types";
 
 export const API_BASE =
@@ -53,10 +58,12 @@ export const api = {
       "/api/auth/me"
     ),
   logout: () => apiFetch<{ logged_out: boolean }>("/api/auth/logout", { method: "POST" }),
+  patients: (signal?: AbortSignal) =>
+    apiFetch<{ patients: PatientProfile[] }>("/api/patients", { signal }),
 
-  clinicalWorkspace: (patientId = "P-101") =>
-    apiFetch<ClinicalWorkspaceView>(`/api/clinical/patients/${patientId}/workspace`),
-  clinicalExtract: (patientId = "P-101") =>
+  clinicalWorkspace: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<ClinicalWorkspaceView>(`/api/clinical/patients/${patientId}/workspace`, { signal }),
+  clinicalExtract: (patientId: string) =>
     apiFetch<FactVersionRecord>(`/api/clinical/patients/${patientId}/extract`, {
       method: "POST",
     }),
@@ -74,15 +81,15 @@ export const api = {
       `/api/clinical/patients/${patientId}/facts/${factId}/decision`,
       { method: "POST", body: JSON.stringify(body) }
     ),
-  clinicalLoadAddendum: (patientId = "P-101") =>
+  clinicalLoadAddendum: (patientId: string) =>
     apiFetch<ClinicalDocument>(`/api/clinical/patients/${patientId}/addendum`, {
       method: "POST",
     }),
-  clinicalProposeCorrection: (patientId = "P-101") =>
+  clinicalProposeCorrection: (patientId: string) =>
     apiFetch<FactVersionRecord>(`/api/clinical/patients/${patientId}/corrections/propose`, {
       method: "POST",
     }),
-  clinicalHandoff: (patientId = "P-101", pharmacyDecisionId?: string) =>
+  clinicalHandoff: (patientId: string, pharmacyDecisionId?: string) =>
     apiFetch<DecisionRecord>(`/api/clinical/patients/${patientId}/handoff`, {
       method: "POST",
       body: JSON.stringify(
@@ -90,16 +97,14 @@ export const api = {
       ),
     }),
 
-  pharmacyWorkspace: (patientId = "P-101") =>
-    apiFetch<PharmacyWorkspaceView>(`/api/pharmacy/patients/${patientId}/workspace`),
-  pharmacyReconcile: (patientId = "P-101") =>
+  pharmacyWorkspace: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<PharmacyWorkspaceView>(`/api/pharmacy/patients/${patientId}/workspace`, { signal }),
+  pharmacyReconcile: (patientId: string, signal?: AbortSignal) =>
     apiFetch<{ evaluation: MedicationRuleEvaluation; meko_trace_ref: string }>(
       `/api/pharmacy/patients/${patientId}/reconcile`,
-      { method: "POST" }
+      { method: "POST", signal }
     ),
-  pharmacyRequestClinicalSource: async (
-    patientId = "P-101"
-  ): Promise<PolicyDenialReceipt> => {
+  pharmacyRequestClinicalSource: async (patientId: string): Promise<PolicyDenialReceipt> => {
     const res = await fetch(
       `${API_BASE}/api/pharmacy/patients/${patientId}/request-clinical-source`,
       { method: "POST", credentials: "include" }
@@ -107,17 +112,31 @@ export const api = {
     return (await res.json()) as PolicyDenialReceipt;
   },
 
-  billingClaimStatus: (patientId = "P-101") =>
+  billingClaimStatus: (patientId: string) =>
     apiFetch<BillingClaim>(`/api/billing/patients/${patientId}/claim-status`),
-  billingWorkspace: (patientId = "P-101") =>
-    apiFetch<BillingWorkspaceView>(`/api/billing/patients/${patientId}/workspace`),
-  decisionReplay: (patientId: string, decisionId: string) =>
+  billingWorkspace: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<BillingWorkspaceView>(`/api/billing/patients/${patientId}/workspace`, { signal }),
+  decisionReplay: (patientId: string, decisionId: string, signal?: AbortSignal) =>
     apiFetch<HistoricalReplayView>(
-      `/api/patients/${patientId}/decisions/${decisionId}/replay`
+      `/api/patients/${patientId}/decisions/${decisionId}/replay`,
+      { signal }
     ),
-  billingRequestClinicalNote: async (
-    patientId = "P-101"
-  ): Promise<PolicyDenialReceipt> => {
+  downloadArtifact: (patientId: string, decisionId: string, signal?: AbortSignal) =>
+    apiFetch<VerifiedArtifactDownload>(
+      `/api/patients/${patientId}/artifacts/${decisionId}`,
+      { signal }
+    ),
+  decisionTimeline: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<DecisionTimelineView>(`/api/patients/${patientId}/timeline`, { signal }),
+  evidenceChecks: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<EvidenceChecksView>(`/api/patients/${patientId}/evidence-checks`, { signal }),
+  privilegedAccessComparison: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<AccessComparisonView>(`/api/demo/access-comparison/${patientId}`, {
+      method: "POST",
+      headers: { "X-ChartLock-Demo-Comparison": "authorized" },
+      signal,
+    }),
+  billingRequestClinicalNote: async (patientId: string): Promise<PolicyDenialReceipt> => {
     const res = await fetch(
       `${API_BASE}/api/billing/patients/${patientId}/request-clinical-note`,
       { method: "POST", credentials: "include" }
@@ -125,9 +144,12 @@ export const api = {
     return (await res.json()) as PolicyDenialReceipt;
   },
 
-  auditEvents: (patientId = "P-101") =>
-    apiFetch<{ events: AuditEventView[] }>(`/api/audit/patients/${patientId}/events`),
+  auditEvents: (patientId: string, signal?: AbortSignal) =>
+    apiFetch<{ events: AuditEventView[] }>(`/api/audit/patients/${patientId}/events`, { signal }),
 
-  resetFixture: () =>
-    apiFetch<{ reset: boolean }>("/api/dev/reset-fixture", { method: "POST", headers: { "X-ChartLock-Reset": "P-101" } }),
+  resetFixture: (patientId: string) =>
+    apiFetch<{ reset: boolean }>("/api/dev/reset-fixture", {
+      method: "POST",
+      headers: { "X-ChartLock-Reset": patientId },
+    }),
 };

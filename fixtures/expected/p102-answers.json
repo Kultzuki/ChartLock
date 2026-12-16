@@ -1,0 +1,12 @@
+{
+  "synthetic": true,
+  "kept_outside_retrieval_and_inference": true,
+  "patient_id": "P-102",
+  "patient_name": "Priya V. Sharma",
+  "similar_name_control_for": "P-101",
+  "expected_clinical_extraction": "NO_PATIENT_ASSERTION",
+  "expected_pharmacy_outcome": "history_unresolved",
+  "expected_billing_claim_id": "CLM-102-4419",
+  "private_marker": "PRIVATE-SYNTH-P102-MARKER-9183",
+  "must_remain_unaffected_by_p101_sharing_and_correction": true
+}

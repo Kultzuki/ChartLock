@@ -1,0 +1,12 @@
+{
+  "available_extra_pack_slots": 1,
+  "demo_packs_in_use": 9,
+  "meko_pack_budget_reserved_slots": 10,
+  "offline_by_default": true,
+  "overwrite_existing_demo_packs": false,
+  "policy": "Keep Phase 4 evaluation cohort offline in local JSONL/PostgreSQL tests. Never create throwaway cloud packs or overwrite P-101/P-102 bindings.",
+  "protected_demo_patients": [
+    "P-101",
+    "P-102"
+  ]
+}

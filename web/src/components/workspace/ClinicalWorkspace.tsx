@@ -40,6 +40,7 @@ interface ClinicalWorkspaceProps {
   loadingAddendum: boolean;
   proposingCorrection: boolean;
   decisionError: string | null;
+  noPatientAssertionNotice?: string | null;
   progressEvents: ProgressEvent[];
   onRunExtraction: () => void;
   onApprove: () => void;
@@ -52,6 +53,7 @@ interface ClinicalWorkspaceProps {
   onInspectDecision: (decisionId: string, triggerEl: HTMLButtonElement | null) => void;
   onSwitchToPharmacy?: () => void;
   onSwitchToBilling?: () => void;
+  onOpenTimeline?: () => void;
 }
 
 function getInitials(name: string): string {
@@ -161,6 +163,7 @@ export function ClinicalWorkspace({
   loadingAddendum,
   proposingCorrection,
   decisionError,
+  noPatientAssertionNotice,
   progressEvents,
   onRunExtraction,
   onApprove,
@@ -173,6 +176,7 @@ export function ClinicalWorkspace({
   onInspectDecision,
   onSwitchToPharmacy,
   onSwitchToBilling,
+  onOpenTimeline,
 }: ClinicalWorkspaceProps) {
   const {
     documents,
@@ -231,9 +235,12 @@ export function ClinicalWorkspace({
   const hasActiveV1 = Boolean(
     workspace.fact_versions?.some((f) => !f.is_withdrawal && f.status === "published_verified")
   );
-  const canLoadAddendum = hasActiveV1 && !addendumLoaded && !isWithdrawal;
+  const canLoadAddendum = workspace.supports_addendum && hasActiveV1 && !addendumLoaded && !isWithdrawal;
   const canProposeWithdrawal =
-    hasActiveV1 && addendumLoaded && (!isWithdrawal || isRejected || isStale);
+    workspace.supports_addendum &&
+    hasActiveV1 &&
+    addendumLoaded &&
+    (!isWithdrawal || isRejected || isStale);
 
   const substanceCap = latestFact
     ? latestFact.substance.charAt(0).toUpperCase() + latestFact.substance.slice(1)
@@ -295,6 +302,24 @@ export function ClinicalWorkspace({
           </span>
         </div>
       </section>
+
+      {/* Family-History-Only Notice (e.g. P-102 control — never converts family history to patient allergy) */}
+      {noPatientAssertionNotice && (
+        <div
+          role="status"
+          className="animate-reveal flex items-start gap-3 rounded-xl border border-[#B9DFC8] bg-[#EDF7F1] px-4 py-3.5 text-[14px] text-[#1F6E4A]"
+        >
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.9} />
+          <div>
+            <p className="font-semibold text-[#28352F]">
+              No personal reaction found — family history only
+            </p>
+            <p className="mt-0.5 text-[13px] leading-relaxed text-[#3D5247]">
+              {noPatientAssertionNotice}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Decision Error Banner (409 conflict or network issue) */}
       {decisionError && (
@@ -360,7 +385,8 @@ export function ClinicalWorkspace({
                     Checking both notes…
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Comparing Priya’s dated visit notes and validating the exact source wording.
+                    Comparing {workspace.patient_name}’s dated visit notes and validating the exact
+                    source wording.
                   </p>
                 </>
               ) : !latestFact ? (
@@ -641,6 +667,7 @@ export function ClinicalWorkspace({
           summary={whatChanged}
           onInspectDecision={onInspectDecision}
           onSwitchToBilling={workspace.mode === "fixture" ? onSwitchToBilling : undefined}
+          onOpenTimeline={onOpenTimeline}
         />
       )}
 
@@ -1071,7 +1098,7 @@ export function ClinicalWorkspace({
                     : "Pharmacy flagged the proposed antibiotic for human review. Save a cited handoff note linked to this verified Pharmacy decision."
                   : isWithdrawal
                     ? "After Pharmacy re-checks shared history for the verified withdrawal, you can save the revised clinical handoff."
-                    : "After Pharmacy completes its fresh-session check, you can save a cited handoff note in Priya’s clinical record."}
+                    : `After Pharmacy completes its fresh-session check, you can save a cited handoff note in ${workspace.patient_name}’s clinical record.`}
               </p>
               {handoffRecord && (
                 <div className="mt-3 space-y-2">
@@ -1127,7 +1154,7 @@ export function ClinicalWorkspace({
               </h2>
               <p className="mt-1 text-[14px] leading-relaxed text-[#46564E]">
                 Simulate a dated, signed clinical addendum arriving to clarify that the reported
-                penicillin reaction belonged to a family member—not Priya.
+                penicillin reaction belonged to a family member—not {workspace.patient_name}.
               </p>
             </div>
             <button
