@@ -2,9 +2,9 @@
 
 **A hospital team needs to share one piece of a patient's story. What happens if that piece turns out to be wrong?**
 
-ChartLock is a planned web app for ContextCon Challenge 06. It helps a doctor and a pharmacist compare records, share a reviewed finding and correct the work that depended on it. Billing staff can still do their jobs without opening the medical file.
+ChartLock is a working web application for ContextCon Challenge 06. It helps a doctor and a pharmacist compare records, share a reviewed finding, and correct the work that depended on it—while Billing staff can still do their jobs without opening the medical file.
 
-**Project stage** — System design v1.0 is frozen. The app and tests still need to be built. The examples below describe intended behavior on fictional records. This is a demonstration for human review only.
+**Project stage (Phases 1–4 complete locally)** — The Rust gateway, publisher worker, PostgreSQL RLS schema, Next.js workspace (Care Workspace, Access Comparison, Decision Timeline, and Evidence Quality checks), offline synthetic FHIR R4 dataset pipeline, and full local regression suite are built and verified in offline synthetic fixture mode (`CHARTLOCK_MODE=fixture`). All data is fictional and for human review only. Connected provider verification and held-out Phase 5 evaluation remain pending.
 
 ## Follow Priya through one visit
 
@@ -88,10 +88,41 @@ An **agent** is an AI assistant with a specific job and a limited set of actions
 - An **artifact** is a saved output such as a handoff. A **trace** records steps that led to an output. ChartLock adds its own records for approvals, database checks and denials that happen before Meko is contacted.
 - **Learning** here means a later session can use newly approved information. We can repeat a previously unsuccessful search and see whether it improved. The underlying AI model does not need to be retrained.
 
-## How we'll know it works
+## What is implemented through Phase 4
 
-We'll give a second fictional patient a similar name and a different history to check for mix-ups. We'll test cases where a lab result is missing, too old, inaccessible or temporarily unavailable. The app should explain the difference wherever the user is allowed to know it. We'll also check that a permitted billing request succeeds.
+- **Phase 1 — End-to-end bounded sharing & role isolation:** Three task-specific gateways (`Clinical`, `Pharmacy`, `Billing`), PostgreSQL 16 with transaction-local Row-Level Security (RLS), human-approved disclosure of exact SHA-256 bytes, separate outbox publisher worker with idempotent reconciliation, and Billing denial before retrieval (`0` clinical reads, `0` Meko calls).
+- **Phase 2 — Signed corrections, invalidation & historical replay:** Signed attribution addendum withdrawal, immediate blocking of superseded shared facts, atomic invalidation of direct (Pharmacy alert) and indirect (Clinical handoff) dependents, deterministic in-flight draft cancellation, *What changed?* summary, authorized historical replay drawer, and unaffected Billing control.
+- **Phase 3 — Multi-patient isolation, Access Comparison, Decision Timeline & Governance (`G01`–`G16`):** Second similar-name synthetic patient (`P-102`, `Priya V. Sharma`, maternal family history only) with independent 4-pack mappings, role-safe `PatientIdentity` (zero clinical/scenario labels in directory or unauthorized responses), privileged read-only local Access Comparison with distinct ephemeral server sessions and guaranteed cleanup, role-scoped Decision Timeline with chronological snapshots, and Nebius Token Factory (`deepseek-ai/DeepSeek-V4.1-Flash-1017`) shared configuration resolver + separate quota accounting.
+- **Phase 4 — Offline synthetic FHIR R4 dataset & generalized evidence quality (`C01`–`C12`, `E01`–`E10`):** Deterministic offline Python FHIR R4 pipeline (`dataset/`) producing leak-free `dev` (22 cases) and sealed `held_out` (22 cases for Phase 5) splits with isolated scoring labels and optional Adaption Labs dry-run/quarantine integration (`0` credits spent); generalized document-first Rust validator and deterministic clinical/pharmacy/lab rules with pinned primary references (DailyMed, CDC, FDA vs `DEMO-EGFR-FRESHNESS-180D`); Nebius offline loopback contract tests; and role-scoped Evidence Quality & Reference Checks in the UI.
 
-We'll compare the same tasks with all permitted information, with shared memory switched off and with approved memory available. We'll measure mistakes, unsupported claims, unwanted disclosures, missed corrections, time and AI usage. A test plan alone cannot tell us how well the system performs.
+### Honest boundaries
+- **Solo-account enforcement:** All local isolation is enforced by the trusted Rust gateway, server sessions, and PostgreSQL RLS. Provider-level multi-account isolation (`G17`, `G18`) is unavailable under one Meko account.
+- **Offline fixture mode:** All 44 Rust tests, 4 Python pipeline tests, and 5 Playwright E2E specs run locally against synthetic fixtures with zero external API calls, credits, or cloud changes. Connected provider verification and held-out Phase 5 benchmarking are not yet run.
 
-**For contributors** — [Frozen system design](ChartLock-design-review.md) · [Next-agent handoff](AGENTS.md) · [50 proposed test cases](evaluation-cases.jsonl)
+## Run and test locally
+
+Requirements: Docker Desktop (PostgreSQL 16), Rust (`cargo`), Node.js (`npm`), and Python 3.
+
+### Start the interactive demo
+```bash
+./scripts/dev-up.sh
+```
+Starts local PostgreSQL 16, seeds `P-101` and `P-102`, launches `chartlock-api` (`http://127.0.0.1:8080`), `chartlock-publisher`, and the Next.js workspace at **`http://localhost:3000`**.
+
+Reset a synthetic patient anytime with `./scripts/reset-fixture.sh P-101` or `./scripts/reset-fixture.sh P-102`.
+
+### Run all automated tests
+```bash
+# 44 Rust tests + Next.js typecheck/lint/build + private-marker scan + 5 Playwright E2E specs
+./scripts/test-local.sh --browser
+
+# Offline synthetic FHIR R4 dataset pipeline + Python unit tests
+python3 -B dataset/pipeline.py
+python3 -B -m unittest discover -s dataset/tests -v
+
+# Formatting and strict Clippy lints
+cargo fmt --all -- --check
+cargo clippy --workspace --offline --all-targets -- -D warnings
+```
+
+**For contributors** — [Implementation handoff](AGENTS.md) · [Visual design system](DESIGN.md) · [Evaluation cases](evaluation-cases.jsonl)
