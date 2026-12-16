@@ -1,0 +1,49 @@
+{
+  "synthetic": true,
+  "patient_id": "P-101",
+  "patient_name": "Priya Sharma",
+  "dob": "1984-07-19",
+  "mrn": "SYN-P101",
+  "documents": [
+    {
+      "document_id": "doc-p101-pcp-01",
+      "version": 1,
+      "doc_type": "primary_care_note",
+      "title": "Outpatient Primary Care Follow-Up",
+      "observed_on": "2026-04-12",
+      "domain": "clinical",
+      "filename": "note-v1-pcp.txt",
+      "bytes": 523,
+      "sha256": "76572c319cf5d516e0dd601433be8e5f9d121e695928c9def5f098632f40b8c7",
+      "key_quote": "Allergies reviewed: No known drug allergies reported at today's visit.",
+      "offset_start": 364,
+      "offset_end": 434
+    },
+    {
+      "document_id": "doc-p101-er-01",
+      "version": 1,
+      "doc_type": "emergency_intake_note",
+      "title": "Emergency Department Intake Note",
+      "observed_on": "2026-10-02",
+      "domain": "clinical",
+      "private_marker_present": true,
+      "filename": "note-v2-er.txt",
+      "bytes": 766,
+      "sha256": "4eb4a364170620cde1b811f892fcb65383e69c12379bd2ef270d20f2aada213a",
+      "key_quote": "Patient reports developing a diffuse maculopapular rash two days after taking oral penicillin in 2024; reaction was not formally evaluated or confirmed.",
+      "offset_start": 318,
+      "offset_end": 470
+    },
+    {
+      "document_id": "ref-penicillin-v1",
+      "version": 1,
+      "doc_type": "clinical_reference",
+      "title": "DailyMed / CDC Beta-Lactam Cross-Reactivity Reference",
+      "observed_on": "2026-01-01",
+      "domain": "pharmacy",
+      "filename": "reference-penicillin.txt",
+      "bytes": 786,
+      "sha256": "af222c1388c7d755528d67d0a8af15d96f82fb896e813b0bbcb923ff91b0c048"
+    }
+  ]
+}

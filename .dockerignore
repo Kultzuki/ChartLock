@@ -1,0 +1,8 @@
+.env
+.env.*
+.git/
+target/
+web/node_modules/
+web/.next/
+.local-state/
+*.log

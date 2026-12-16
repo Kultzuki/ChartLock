@@ -1,0 +1,1013 @@
+use axum::{
+    Router,
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::{
+        IntoResponse, Json, Response,
+        sse::{Event, KeepAlive, Sse},
+    },
+    routing::{get, post},
+};
+use chartlock_core::{
+    AppConfig, AuthenticatedPrincipal, ProgressEvent, Role, RuntimeMode, load_env_files,
+};
+use chartlock_db::{DbRepo, seed_p101_fixture};
+use chartlock_gateway::{BillingGateway, ClinicalGateway, GatewayError, PharmacyGateway};
+use chartlock_llm::{FixtureLlmClient, GeminiClient, LlmClient};
+use chartlock_meko::{FixtureMekoAdapter, LiveMekoAdapter, MekoAdapter};
+use chrono::Utc;
+use futures::stream::Stream;
+use serde::{Deserialize, Serialize};
+use sqlx::postgres::PgPoolOptions;
+use std::convert::Infallible;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::broadcast;
+use tower_http::cors::CorsLayer;
+use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
+
+const SESSION_COOKIE_NAME: &str = "chartlock_session";
+
+#[derive(Clone)]
+struct AppState {
+    cfg: AppConfig,
+    fixtures_root: PathBuf,
+    db: DbRepo,
+    migration_pool: sqlx::PgPool,
+    clinical: ClinicalGateway,
+    pharmacy: PharmacyGateway,
+    billing: BillingGateway,
+
+    progress_tx: broadcast::Sender<ProgressEvent>,
+}
+
+#[derive(Deserialize)]
+struct LoginRequest {
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct DecisionRequest {
+    fact_version: i32,
+    approve: bool,
+    reason: Option<String>,
+    expected_review: String,
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+    code: &'static str,
+}
+
+fn map_gateway_err(e: GatewayError) -> (StatusCode, Json<ErrorBody>) {
+    match e {
+        GatewayError::Forbidden(m) => (
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: m,
+                code: "forbidden",
+            }),
+        ),
+        GatewayError::Validation(m) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(ErrorBody {
+                error: m,
+                code: "validation_failed",
+            }),
+        ),
+        GatewayError::StaleSource(m) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: m,
+                code: "stale_source",
+            }),
+        ),
+        GatewayError::Duplicate(m) => (
+            StatusCode::CONFLICT,
+            Json(ErrorBody {
+                error: m,
+                code: "duplicate_decision",
+            }),
+        ),
+        GatewayError::SourceUnavailable(m) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ErrorBody {
+                error: m,
+                code: "source_unavailable",
+            }),
+        ),
+        GatewayError::Internal(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(ErrorBody {
+                error: "Operation unavailable".into(),
+                code: "internal_error",
+            }),
+        ),
+    }
+}
+
+fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(tok) = auth.strip_prefix("Bearer ")
+    {
+        return Some(tok.trim().to_string());
+    }
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn require_auth(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<AuthenticatedPrincipal, (StatusCode, Json<ErrorBody>)> {
+    if state.cfg.mode != RuntimeMode::Fixture {
+        return Err(denied());
+    }
+    let token = extract_session_token(headers).ok_or_else(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorBody {
+                error: "authentication required".into(),
+                code: "unauthorized",
+            }),
+        )
+    })?;
+    state
+        .db
+        .authenticate_session(&token, &state.cfg.session_secret)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorBody {
+                    error: "invalid or expired session".into(),
+                    code: "unauthorized",
+                }),
+            )
+        })
+}
+
+async fn health(State(state): State<AppState>) -> impl IntoResponse {
+    let quota = state.db.get_quota_summary().await.ok();
+    Json(serde_json::json!({
+        "status": "ok",
+        "test_instance":std::env::var("CHARTLOCK_TEST_INSTANCE").ok(),
+        "mode": state.cfg.mode.as_str(),
+        "llm_provider": if state.cfg.mode == RuntimeMode::Fixture { "fixture" } else { state.cfg.llm_provider.as_str() },
+        "llm_model": if state.cfg.mode == RuntimeMode::Fixture { "fixture-deterministic-v1" } else { state.cfg.llm_model.as_str() },
+        "gemini_configured": state.cfg.gemini_api_key.is_some(),
+        "meko_configured": state.cfg.meko_api_key.is_some(),
+        "p101_packs_configured": state.cfg.p101_packs.len(),
+        "quota": quota
+    }))
+}
+
+async fn login(
+    State(state): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    if state.cfg.mode != RuntimeMode::Fixture {
+        return Err(denied());
+    }
+    let (principal, raw_token) = state
+        .db
+        .create_session(&req.username, &state.cfg.session_secret)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorBody {
+                    error: e.to_string(),
+                    code: "invalid_credentials",
+                }),
+            )
+        })?;
+
+    let cookie =
+        format!("{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200");
+    let mut resp = Json(serde_json::json!({
+        "principal": principal,
+        "mode": state.cfg.mode.as_str()
+    }))
+    .into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    Ok(resp)
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Ok(p) = require_auth(&state, &headers).await {
+        let _ = state.db.revoke_session(p.session_id).await;
+    }
+    let cookie = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    let mut resp = Json(serde_json::json!({ "logged_out": true })).into_response();
+    resp.headers_mut()
+        .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    resp
+}
+
+async fn me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    Ok(Json(serde_json::json!({
+        "principal": principal,
+        "mode": state.cfg.mode.as_str()
+    })))
+}
+
+async fn clinical_workspace(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let ws = state
+        .clinical
+        .load_workspace(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(ws).unwrap()))
+}
+
+async fn clinical_extract(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let fact = state
+        .clinical
+        .run_clinical_extraction(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    emit(
+        &state,
+        &headers,
+        &patient_id,
+        fact.review.run_id,
+        None,
+        "clinical_extraction",
+        &fact.status,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(fact).unwrap()))
+}
+
+async fn clinical_decision(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((patient_id, fact_id)): Path<(String, String)>,
+    Json(req): Json<DecisionRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let (publication_id, next_state) = state
+        .clinical
+        .submit_disclosure_decision(
+            &principal,
+            &patient_id,
+            &fact_id,
+            req.fact_version,
+            req.approve,
+            req.reason.as_deref(),
+            &req.expected_review,
+        )
+        .await
+        .map_err(map_gateway_err)?;
+
+    if let Some(fact) = state
+        .db
+        .get_latest_fact(&patient_id, "clinical")
+        .await
+        .map_err(|_| denied())?
+        && fact.version == req.fact_version
+    {
+        emit(
+            &state,
+            &headers,
+            &patient_id,
+            fact.review.run_id,
+            Some(publication_id.clone()),
+            "disclosure_decision",
+            next_state.as_str(),
+        )
+        .await?;
+    }
+    Ok(Json(serde_json::json!({
+        "publication_id": publication_id,
+        "status": next_state.as_str()
+    })))
+}
+
+#[derive(Deserialize, Default)]
+struct HandoffRequest {
+    pharmacy_decision_id: Option<Uuid>,
+}
+
+async fn clinical_load_addendum(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let doc = state
+        .clinical
+        .load_signed_addendum(&principal, &patient_id, &state.fixtures_root)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(doc).unwrap()))
+}
+
+async fn clinical_propose_correction(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let fact = state
+        .clinical
+        .propose_correction_withdrawal(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    emit(
+        &state,
+        &headers,
+        &patient_id,
+        fact.review.run_id,
+        None,
+        "correction_proposal",
+        &fact.status,
+    )
+    .await?;
+    Ok(Json(serde_json::to_value(fact).unwrap()))
+}
+
+async fn clinical_handoff(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+    body: Option<Json<HandoffRequest>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let requested_id = body.and_then(|b| b.0.pharmacy_decision_id);
+    let decision = state
+        .clinical
+        .create_clinical_handoff_with_options(&principal, &patient_id, requested_id, None)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(decision).unwrap()))
+}
+
+async fn billing_workspace(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let ws = state
+        .billing
+        .load_workspace(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(ws).unwrap()))
+}
+
+async fn decision_replay(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((patient_id, decision_id)): Path<(String, Uuid)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let replay = match principal.role {
+        Role::Clinical => state
+            .clinical
+            .replay_decision(&principal, &patient_id, decision_id)
+            .await
+            .map_err(map_gateway_err)?,
+        Role::Pharmacy => state
+            .pharmacy
+            .replay_decision(&principal, &patient_id, decision_id)
+            .await
+            .map_err(map_gateway_err)?,
+        Role::Billing => state
+            .billing
+            .replay_decision(&principal, &patient_id, decision_id)
+            .await
+            .map_err(map_gateway_err)?,
+    };
+    Ok(Json(serde_json::to_value(replay).unwrap()))
+}
+
+async fn pharmacy_workspace(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let ws = state
+        .pharmacy
+        .load_workspace(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(ws).unwrap()))
+}
+
+async fn pharmacy_reconcile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let (eval, trace_ref) = state
+        .pharmacy
+        .reconcile_fresh_session(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::json!({
+        "evaluation": eval,
+        "meko_trace_ref": trace_ref
+    })))
+}
+
+async fn pharmacy_request_clinical_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let receipt = state
+        .pharmacy
+        .deny_raw_clinical_source(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok((StatusCode::FORBIDDEN, Json(receipt)).into_response())
+}
+
+async fn billing_claim_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let claim = state
+        .billing
+        .read_claim_status(&principal, &patient_id)
+        .await
+        .map_err(map_gateway_err)?;
+    Ok(Json(serde_json::to_value(claim).unwrap()))
+}
+
+async fn billing_request_clinical_note(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let receipt = state
+        .billing
+        .deny_clinical_access(&principal, &patient_id, "request_clinical_er_note")
+        .await
+        .map_err(map_gateway_err)?;
+    Ok((StatusCode::FORBIDDEN, Json(receipt)).into_response())
+}
+
+async fn list_audit_events(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    let events = state
+        .db
+        .list_audit_events(&patient_id, &principal)
+        .await
+        .map_err(|e| map_gateway_err(GatewayError::from(e)))?;
+    Ok(Json(serde_json::json!({ "events": events })))
+}
+
+type ApiError = (StatusCode, Json<ErrorBody>);
+fn denied() -> ApiError {
+    (
+        StatusCode::FORBIDDEN,
+        Json(ErrorBody {
+            error: "Access denied".into(),
+            code: "forbidden",
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+struct Scope {
+    patient_id: String,
+    run_id: Uuid,
+}
+
+async fn can_stream(state: &AppState, headers: &HeaderMap, scope: &Scope) -> bool {
+    let Ok(p) = require_auth(state, headers).await else {
+        return false;
+    };
+    p.role==Role::Clinical && state.db.verify_assignment(&p.principal_id,p.role,&scope.patient_id).await.unwrap_or(false)
+    && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE run_id=$1 AND patient_id=$2 AND principal_id=$3 AND role='clinical' AND mode=$4 AND workflow_kind IN ('clinical_discrepancy_extraction','clinical_correction_withdrawal'))")
+        .bind(scope.run_id).bind(&scope.patient_id).bind(&p.principal_id).bind(state.cfg.mode.as_str()).fetch_one(&state.db.pool).await.unwrap_or(false)
+}
+
+async fn emit(
+    state: &AppState,
+    headers: &HeaderMap,
+    patient: &str,
+    run: Uuid,
+    publication_id: Option<String>,
+    stage: &str,
+    status: &str,
+) -> Result<(), ApiError> {
+    let scope = Scope {
+        patient_id: patient.into(),
+        run_id: run,
+    };
+    if can_stream(state, headers, &scope).await {
+        let _ = state.progress_tx.send(ProgressEvent {
+            run_id: Some(run),
+            publication_id,
+            patient_id: patient.into(),
+            stage: stage.into(),
+            status: status.into(),
+            timestamp: Utc::now(),
+        });
+    }
+    Ok(())
+}
+
+async fn events_stream(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(scope): Query<Scope>,
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
+    let p = require_auth(&state, &headers).await?;
+    let allowed = can_stream(&state, &headers, &scope).await;
+    state
+        .db
+        .access_event(&p, &scope.patient_id, "subscribe_progress", allowed)
+        .await
+        .map_err(|_| denied())?;
+    if !allowed {
+        return Err(denied());
+    }
+    let rx = state.progress_tx.subscribe();
+    let stream = futures::stream::unfold(
+        (rx, state, headers, scope),
+        |(mut rx, state, headers, scope)| async move {
+            loop {
+                let msg = tokio::time::timeout(std::time::Duration::from_secs(1), rx.recv()).await;
+                if !can_stream(&state, &headers, &scope).await {
+                    return None;
+                }
+                if let Ok(Ok(ev)) = msg
+                    && ev.run_id == Some(scope.run_id)
+                    && ev.patient_id == scope.patient_id
+                {
+                    let event = Event::default().event("progress").json_data(ev).ok()?;
+                    return Some((Ok(event), (rx, state, headers, scope)));
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+async fn reset_fixture(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<ErrorBody>)> {
+    let principal = require_auth(&state, &headers).await?;
+    if principal.role != Role::Clinical
+        || !principal.can_approve_disclosure
+        || headers
+            .get("x-chartlock-reset")
+            .and_then(|v| v.to_str().ok())
+            != Some("P-101")
+        || !state
+            .db
+            .verify_assignment(&principal.principal_id, principal.role, "P-101")
+            .await
+            .unwrap_or(false)
+    {
+        return Err(denied());
+    }
+    if state.cfg.mode != RuntimeMode::Fixture {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(ErrorBody {
+                error: "fixture reset is strictly disabled outside fixture mode".into(),
+                code: "forbidden",
+            }),
+        ));
+    }
+    chartlock_db::reset_p101_fixture_state(&state.migration_pool)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(ErrorBody {
+                    error: "Reset unavailable. Wait for the publisher to finish and retry.".into(),
+                    code: "reset_failed",
+                }),
+            )
+        })?;
+
+    Ok(Json(
+        serde_json::json!({ "reset": true, "mode": "fixture" }),
+    ))
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env().add_directive("info".parse()?))
+        .init();
+
+    let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .unwrap()
+        .to_path_buf();
+    let (cfg, store) = if AppConfig::from_env().mode == RuntimeMode::Fixture {
+        chartlock_db::local_config(&workspace_root, false)?
+    } else {
+        load_env_files(&workspace_root);
+        (AppConfig::from_env(), PathBuf::new())
+    };
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        anyhow::ensure!(cfg.mode == RuntimeMode::Fixture, "local fixture only");
+        let owner = sqlx::PgPool::connect(&cfg.migration_database_url).await?;
+        if args == ["--bootstrap-fixture"] {
+            DbRepo::run_migrations(&owner).await?;
+            seed_p101_fixture(&owner, &workspace_root.join("fixtures"), &cfg).await?;
+        } else if args == ["--reset-fixture", "P-101"] {
+            chartlock_db::reset_p101_fixture_state(&owner).await?;
+        } else {
+            anyhow::bail!("unknown fixture operation");
+        }
+        return Ok(());
+    }
+    let migration_pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_lazy(&cfg.migration_database_url)?;
+    let app_pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&cfg.database_url)
+        .await?;
+    chartlock_db::check_target(&app_pool, cfg.mode).await?;
+    let db = DbRepo::new(app_pool);
+
+    let (llm, meko): (Arc<dyn LlmClient>, Arc<dyn MekoAdapter>) = match cfg.mode {
+        RuntimeMode::Fixture => {
+            let fm = Arc::new(FixtureMekoAdapter::with_backing_file(store));
+            (Arc::new(FixtureLlmClient), fm)
+        }
+        RuntimeMode::Integration | RuntimeMode::Live => {
+            let gemini_key = cfg.gemini_api_key.clone().ok_or_else(|| {
+                anyhow::anyhow!("GEMINI_API_KEY required in integration/live mode")
+            })?;
+            let meko_key = cfg
+                .meko_api_key
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("MEKO_API_KEY required in integration/live mode"))?;
+            let llm: Arc<dyn LlmClient> =
+                Arc::new(GeminiClient::new(gemini_key, cfg.llm_model.clone())?);
+            let meko: Arc<dyn MekoAdapter> = Arc::new(LiveMekoAdapter::new(
+                meko_key,
+                cfg.meko_api_url.clone(),
+                cfg.meko_mcp_url.clone(),
+                cfg.meko_call_budget,
+            )?);
+            (llm, meko)
+        }
+    };
+
+    let (progress_tx, _) = broadcast::channel::<ProgressEvent>(64);
+
+    let state = AppState {
+        clinical: ClinicalGateway::new(db.clone(), llm, meko.clone(), cfg.mode),
+        pharmacy: PharmacyGateway::new(db.clone(), meko, cfg.mode),
+        billing: BillingGateway::new(db.clone()),
+        cfg: cfg.clone(),
+        fixtures_root: workspace_root.join("fixtures"),
+        db,
+        migration_pool,
+
+        progress_tx,
+    };
+
+    let app = router(state)?;
+    let listener = tokio::net::TcpListener::bind(&cfg.api_bind_addr).await?;
+    tracing::info!(
+        "chartlock-api listening on http://{} (mode={})",
+        cfg.api_bind_addr,
+        cfg.mode.as_str()
+    );
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+fn router(state: AppState) -> anyhow::Result<Router> {
+    let cors = CorsLayer::new()
+        .allow_origin(state.cfg.web_origin.parse::<HeaderValue>()?)
+        .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+        .allow_headers([
+            header::CONTENT_TYPE,
+            header::AUTHORIZATION,
+            header::HeaderName::from_static("x-chartlock-reset"),
+        ])
+        .allow_credentials(true);
+
+    Ok(Router::new()
+        .route("/api/health", get(health))
+        .route("/api/auth/login", post(login))
+        .route("/api/auth/logout", post(logout))
+        .route("/api/auth/me", get(me))
+        .route(
+            "/api/clinical/patients/{patient_id}/workspace",
+            get(clinical_workspace),
+        )
+        .route(
+            "/api/clinical/patients/{patient_id}/extract",
+            post(clinical_extract),
+        )
+        .route(
+            "/api/clinical/patients/{patient_id}/facts/{fact_id}/decision",
+            post(clinical_decision),
+        )
+        .route(
+            "/api/clinical/patients/{patient_id}/addendum",
+            post(clinical_load_addendum),
+        )
+        .route(
+            "/api/clinical/patients/{patient_id}/corrections/propose",
+            post(clinical_propose_correction),
+        )
+        .route(
+            "/api/clinical/patients/{patient_id}/handoff",
+            post(clinical_handoff),
+        )
+        .route(
+            "/api/pharmacy/patients/{patient_id}/workspace",
+            get(pharmacy_workspace),
+        )
+        .route(
+            "/api/pharmacy/patients/{patient_id}/reconcile",
+            post(pharmacy_reconcile),
+        )
+        .route(
+            "/api/pharmacy/patients/{patient_id}/request-clinical-source",
+            post(pharmacy_request_clinical_source),
+        )
+        .route(
+            "/api/billing/patients/{patient_id}/claim-status",
+            get(billing_claim_status),
+        )
+        .route(
+            "/api/billing/patients/{patient_id}/workspace",
+            get(billing_workspace),
+        )
+        .route(
+            "/api/billing/patients/{patient_id}/request-clinical-note",
+            post(billing_request_clinical_note),
+        )
+        .route(
+            "/api/patients/{patient_id}/decisions/{decision_id}/replay",
+            get(decision_replay),
+        )
+        .route(
+            "/api/audit/patients/{patient_id}/events",
+            get(list_audit_events),
+        )
+        .route("/api/events/stream", get(events_stream))
+        .route("/api/dev/reset-fixture", post(reset_fixture))
+        .layer(axum::middleware::map_response(
+            |mut response: Response| async move {
+                response
+                    .headers_mut()
+                    .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+                response
+            },
+        ))
+        .layer(cors)
+        .with_state(state))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chartlock_core::SYNTHETIC_PRIVATE_MARKER_P101;
+    use reqwest::Client;
+
+    async fn start(state: AppState) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server =
+            tokio::spawn(
+                async move { axum::serve(listener, router(state).unwrap()).await.unwrap() },
+            );
+        (format!("http://{addr}/api"), server)
+    }
+
+    #[tokio::test]
+    async fn real_routes_and_streams_enforce_roles_assignment_logout_and_restart() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (cfg, owner) = chartlock_db::test_database(&root).await.unwrap();
+        let db = DbRepo::new(sqlx::PgPool::connect(&cfg.database_url).await.unwrap());
+        let fake = Arc::new(FixtureMekoAdapter::new());
+        let (progress_tx, _) = broadcast::channel(8);
+        let state = AppState {
+            clinical: ClinicalGateway::new(
+                db.clone(),
+                Arc::new(FixtureLlmClient),
+                fake.clone(),
+                cfg.mode,
+            ),
+            pharmacy: PharmacyGateway::new(db.clone(), fake.clone(), cfg.mode),
+            billing: BillingGateway::new(db.clone()),
+            cfg: cfg.clone(),
+            fixtures_root: root.join("fixtures"),
+            db: db.clone(),
+            migration_pool: owner.clone(),
+            progress_tx,
+        };
+        let (base, server) = start(state.clone()).await;
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(8))
+            .build()
+            .unwrap();
+        let (clinician, token) = db
+            .create_session("clinician_1", &cfg.session_secret)
+            .await
+            .unwrap();
+        let run = db
+            .create_workflow_run(
+                "P-101",
+                &clinician.principal_id,
+                Role::Clinical,
+                cfg.mode,
+                "clinical_discrepancy_extraction",
+                None,
+            )
+            .await
+            .unwrap();
+        let stream = format!("events/stream?patient_id=P-101&run_id={run}");
+        for name in ["billing_1", "pharmacist_1"] {
+            let (_, key) = db.create_session(name, &cfg.session_secret).await.unwrap();
+            if name == "billing_1" {
+                let res = client
+                    .get(format!("{base}/billing/patients/P-101/claim-status"))
+                    .bearer_auth(&key)
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), 200);
+                assert!(res.text().await.unwrap().contains("CLM-101-8842"));
+            }
+            for action in ["workspace", "extract", "handoff", "facts/F-101-01/decision"] {
+                let url = format!("{base}/clinical/patients/P-101/{action}");
+                let req = if action == "workspace" {
+                    client.get(url)
+                } else {
+                    client.post(url).json(&serde_json::json!({"fact_version":1,"approve":true,"expected_review":"stale"}))
+                };
+                let res = req.bearer_auth(&key).send().await.unwrap();
+                assert_eq!(res.status(), 403);
+                assert!(
+                    !res.text()
+                        .await
+                        .unwrap()
+                        .contains(SYNTHETIC_PRIVATE_MARKER_P101)
+                );
+            }
+            assert_eq!(
+                client
+                    .get(format!("{base}/{stream}"))
+                    .bearer_auth(&key)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+            assert_eq!(
+                client
+                    .post(format!("{base}/dev/reset-fixture"))
+                    .header("x-chartlock-reset", "P-101")
+                    .bearer_auth(&key)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+        }
+        assert_eq!(fake.call_count(), 0);
+        assert_eq!(db.clinical_read_count(), 0);
+        let event = |id, patient: &str| ProgressEvent {
+            run_id: Some(id),
+            patient_id: patient.into(),
+            publication_id: None,
+            stage: "approval".into(),
+            status: "ok".into(),
+            timestamp: Utc::now(),
+        };
+        for logout in [true, false] {
+            let (_, key) = db
+                .create_session("clinician_1", &cfg.session_secret)
+                .await
+                .unwrap();
+            let mut res = client
+                .get(format!("{base}/{stream}"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(res.status(), 200);
+            for ev in [
+                event(Uuid::new_v4(), "P-101"),
+                event(run, "other"),
+                event(run, "P-101"),
+            ] {
+                state.progress_tx.send(ev).unwrap();
+            }
+            let chunk = res.chunk().await.unwrap().unwrap();
+            let text = std::str::from_utf8(&chunk).unwrap();
+            assert!(
+                text.contains(&run.to_string())
+                    && !text.contains("other")
+                    && text.matches("event:").count() == 1
+            );
+            if logout {
+                client
+                    .post(format!("{base}/auth/logout"))
+                    .bearer_auth(&key)
+                    .send()
+                    .await
+                    .unwrap();
+            } else {
+                sqlx::query(
+                    "UPDATE assignments SET revoked_at=NOW() WHERE principal_id='clinician_1'",
+                )
+                .execute(&owner)
+                .await
+                .unwrap();
+            }
+            let _ = state.progress_tx.send(event(run, "P-101"));
+            assert!(res.chunk().await.unwrap().is_none());
+        }
+        server.abort();
+        chartlock_db::seed_p101_fixture(&owner, &root.join("fixtures"), &cfg)
+            .await
+            .unwrap();
+        let (base, server) = start(state.clone()).await;
+        for path in [
+            &stream,
+            "audit/patients/P-101/events",
+            "clinical/patients/P-101/workspace",
+        ] {
+            assert_eq!(
+                client
+                    .get(format!("{base}/{path}"))
+                    .bearer_auth(&token)
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                403
+            );
+        }
+        assert_eq!(db.clinical_read_count(), 0);
+        server.abort();
+        let mut connected = state;
+        connected.cfg.mode = RuntimeMode::Integration;
+        let (base, server) = start(connected).await;
+        assert_eq!(
+            client
+                .post(format!("{base}/auth/login"))
+                .json(&serde_json::json!({"username":"clinician_1"}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+        server.abort();
+    }
+}

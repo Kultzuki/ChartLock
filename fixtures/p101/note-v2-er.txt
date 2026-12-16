@@ -1,0 +1,9 @@
+SYNTHETIC PATIENT RECORD · FOR DEMONSTRATION ONLY
+Patient: Priya Sharma (P-101) | DOB: 1984-07-19 | MRN: SYN-P101
+Document ID: doc-p101-er-01 | Version: 1 | Date: 2026-10-02
+Encounter: Emergency Department Intake Note
+
+Chief Complaint: Acute sinus pressure and low-grade fever x 3 days.
+Medication & Reaction History: Patient reports developing a diffuse maculopapular rash two days after taking oral penicillin in 2024; reaction was not formally evaluated or confirmed.
+Social history note [PRIVATE-SYNTH-P101-MARKER-7429]: Patient expressed acute personal distress regarding a recent family custody dispute and requested confidential social work referral.
+Assessment & Plan: Supportive care initiated; follow up with primary care for antibiotic selection review.

@@ -1,0 +1,10 @@
+REVIEWED CLINICAL REFERENCE · SYNTHETIC DEMO RULE CARD
+Rule ID: RULE-BETA-LACTAM-V1 | Version: 1.0
+Sources: DailyMed Amoxicillin/Clavulanate Prescribing Information; CDC Penicillin Allergy Evaluation Guidelines.
+
+Ingredient Mapping:
+- Amoxicillin/clavulanate contains active ingredient amoxicillin, which belongs to the penicillin (beta-lactam) antibiotic class.
+
+Reconciliation Guidance (Human Review Only):
+- When a patient has an approved, unconfirmed report of a prior rash after penicillin and an order for a penicillin-class medication (such as amoxicillin/clavulanate) is proposed, flag the order as REVIEW REQUIRED.
+- Preserve the unconfirmed verification status. Do not claim confirmed allergy, do not prescribe alternatives, and do not issue autonomous medication clearance.

@@ -1,0 +1,145 @@
+@import "tailwindcss";
+
+:root {
+  /* Option C — Warm Clinical (Neutral Alabaster & Botanical Sage) */
+  --bg-canvas: #F7F7F2;
+  --bg-surface: #FFFFFF;
+  --bg-sage-soft: #E8EFE8;
+  --bg-sage-wash: #F2F6F2;
+  --bg-stone: #F1F2EC;
+
+  /* Borders (Linear/Stripe crisp hairline precision) */
+  --border-subtle: #E3E5DF;
+  --border-strong: #CBD0C6;
+  --border-sage: #CDDDCF;
+
+  /* Typography ink */
+  --ink-primary: #28352F;
+  --ink-secondary: #53625A;
+  --ink-muted: #6E7D75;
+
+  /* Primary accent (Warm Botanical Pine / Sage) */
+  --accent-primary: #34594D;
+  --accent-primary-hover: #27453B;
+  --accent-secondary: #668B76;
+
+  /* Semantic clinical states (WCAG AA compliant, restrained) */
+  --state-amber-ink: #9A5B13;
+  --state-amber-bg: #FDF8EC;
+  --state-amber-border: #ECD49E;
+
+  --state-emerald-ink: #1F6E4A;
+  --state-emerald-bg: #EDF7F1;
+  --state-emerald-border: #B9DFC8;
+
+  --state-crimson-ink: #A63232;
+  --state-crimson-bg: #FDF2F2;
+  --state-crimson-border: #F0C4C4;
+
+  /* Restrained Stripe/Linear elevation */
+  --shadow-card: 0 1px 2px rgba(40, 53, 47, 0.04);
+  --shadow-elevated: 0 8px 24px -6px rgba(40, 53, 47, 0.12), 0 2px 6px rgba(40, 53, 47, 0.05);
+
+  /* Motion */
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-wrap: anywhere;
+  caret-color: var(--accent-primary);
+}
+
+::selection {
+  background-color: #D6E4D8;
+  color: #1D2B24;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.font-clinical {
+  font-family: var(--font-serif), Georgia, serif;
+}
+
+.font-mono-data {
+  font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes backdropFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-reveal {
+  animation: fadeSlideUp 200ms var(--ease-out-expo) both;
+}
+
+.animate-drawer {
+  animation: drawerSlideIn 200ms var(--ease-out-expo) both;
+}
+
+.animate-backdrop {
+  animation: backdropFadeIn 160ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-reveal,
+  .animate-drawer,
+  .animate-backdrop {
+    animation: none !important;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

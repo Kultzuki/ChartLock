@@ -1,0 +1,11 @@
+{
+  "order_id": "ord-p101-amox-01",
+  "patient_id": "P-101",
+  "patient_name": "Priya Sharma",
+  "drug_name": "Amoxicillin/clavulanate",
+  "dose": "875 mg / 125 mg PO every 12 hours for 7 days",
+  "route": "oral",
+  "status": "proposed",
+  "ordered_at": "2026-12-15T09:15:00Z",
+  "synthetic": true
+}

@@ -1,0 +1,16 @@
+[package]
+name = "chartlock-publisher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chartlock-core = { path = "../chartlock-core" }
+chartlock-db = { path = "../chartlock-db" }
+chartlock-gateway = { path = "../chartlock-gateway" }
+chartlock-meko = { path = "../chartlock-meko" }
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

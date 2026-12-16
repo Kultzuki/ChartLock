@@ -1,0 +1,18 @@
+# Local secrets and environment overrides
+.env
+.env.*
+!.env.example
+
+# Rust build artifacts
+target/
+
+# Next.js / Node
+web/node_modules/
+web/.next/
+web/out/
+web/playwright-report/
+web/test-results/
+
+# Local runtime state and logs
+.local-state/
+*.log

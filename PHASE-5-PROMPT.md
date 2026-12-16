@@ -1,0 +1,18 @@
+# Phase 5 · Measure what changes with Meko and fix regressions
+
+Implement this phase in ChartLock. Read PHASES.md and follow its shared instructions, including the solo-account policy, UI review, verification and handoff. Start from PHASE-4-STATUS.md. Read section 8 of the frozen design closely. Deliver a runnable evaluation and honest measured results.
+
+**Question** — On the same permitted evidence and tasks, does shared memory help a fresh session identify the reviewed report, stop using it after correction and avoid sending unnecessary context?
+
+## Work
+
+1. Map all 50 case IDs to executable checks and assertions. Run the 48 applicable checks and explicitly show any failures or missing implementations. Report G17 and G18 as unavailable. Keep gateway equivalents separate. Cover real service errors, timeout recovery, restarts, stale publication, cross-role data exposure and concurrent corrections with controlled tests. Fix defects and add regressions.
+2. Build a repeatable evaluation command with a small offline smoke run and an explicit, quota-bounded connected option. Freeze model ID, decoding settings, prompt version, data hashes, role, order, evidence cutoff, rules, scoring and run IDs. Preflight quota including retries and reserve demo capacity. Avoid paid provider switches or upgrade assumptions. Keep the application and evaluator isolated from answer labels.
+3. Run the matched comparisons in section 8. A sends all role-authorized context including approved knowledge when available. B uses Meko retrieval without shared fact access. C includes reviewed collective memory. Hold the task constant and compare equivalent snapshots. Prevent B from learning the answer via SQL, logs, artifacts, prior chats or cached provider state. Use fresh sessions, counterbalanced order where possible and record retrieval IDs. Repeat C after correction. Keep before/after clinical states distinct from the three comparison methods.
+4. Measure actual Gemini calls and provider token totals including retries. Track Meko usage separately. For an eligible weak query, attempt authorized self-learning verification and check a fresh pharmacy read independently. Report unchanged or worse retrieval honestly. Never turn fixture responses into model accuracy, token savings, native trace or live latency claims. If connected evaluation is blocked, supply the executable harness and label unavailable metrics.
+5. Report raw counts, denominators, precision, recall, abstentions, false positives, missing-evidence classification, supported claims, omitted required facts, unauthorized exposures, allowed-task success, stale-version use, invalidation coverage and trace completeness. Include median and p95 latency with sample size and human delay separately. Measure token savings only on matched tasks and show quality alongside them. Flag unsupported metrics. Include representative misses and independently inspect claim support.
+6. Fix problems on development cases. Keep the held-out report intact. For any tuning after inspecting held-out errors, label reruns exploratory or use a new untouched split. Any observed unauthorized disclosure or stale current decision blocks the affected demo path until corrected and retested.
+
+## Exit evidence
+
+Produce machine-readable per-run output with sanitized references, a concise Markdown results table, reproducibility commands and a failure analysis. Verify aggregate counts against raw records and show a reviewer how to reproduce one decision. If results appear in the product, bind them to actual report files and label run mode and sample size. Write PHASE-5-STATUS.md with exact evidence paths, limitations, remaining capacity and which statements PHASE-6-PROMPT.md can support publicly.

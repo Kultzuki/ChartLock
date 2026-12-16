@@ -1,0 +1,11 @@
+{
+  "claim_id": "CLM-101-8842",
+  "patient_id": "P-101",
+  "encounter_date": "2026-10-02",
+  "claim_status": "PENDING_PAYER_REVIEW",
+  "missing_admin_fields": [
+    "PRIOR_AUTH_REFERENCE_NUMBER"
+  ],
+  "administrative_note": "Claim received; awaiting administrative prior authorization reference from payer portal.",
+  "synthetic": true
+}

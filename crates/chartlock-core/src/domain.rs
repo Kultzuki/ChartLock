@@ -1,0 +1,182 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fmt;
+use uuid::Uuid;
+
+pub const POLICY_VERSION: &str = "chartlock-policy-v1.0";
+pub const SYNTHETIC_PRIVATE_MARKER_P101: &str = "PRIVATE-SYNTH-P101-MARKER-7429";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeMode {
+    Fixture,
+    Integration,
+    Live,
+}
+
+impl RuntimeMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Fixture => "fixture",
+            Self::Integration => "integration",
+            Self::Live => "live",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Clinical,
+    Pharmacy,
+    Billing,
+}
+
+impl Role {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Clinical => "clinical",
+            Self::Pharmacy => "pharmacy",
+            Self::Billing => "billing",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "clinical" => Some(Self::Clinical),
+            "pharmacy" => Some(Self::Pharmacy),
+            "billing" => Some(Self::Billing),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Role {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PackDomain {
+    Clinical,
+    Pharmacy,
+    Billing,
+    SharedCare,
+}
+
+impl PackDomain {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Clinical => "clinical",
+            Self::Pharmacy => "pharmacy",
+            Self::Billing => "billing",
+            Self::SharedCare => "shared_care",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PatientId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PrincipalId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthenticatedPrincipal {
+    pub session_id: Uuid,
+    pub principal_id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: Role,
+    pub can_approve_disclosure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClinicalDocument {
+    pub document_id: String,
+    pub patient_id: String,
+    pub version: i32,
+    pub doc_type: String,
+    pub title: String,
+    pub observed_on: NaiveDate,
+    pub content: String,
+    pub content_sha256: String,
+    pub private_marker_present: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedMedicationOrder {
+    pub order_id: String,
+    pub patient_id: String,
+    pub drug_name: String,
+    pub dose: String,
+    pub status: String,
+    pub effective_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BillingClaim {
+    pub claim_id: String,
+    pub patient_id: String,
+    pub encounter_date: NaiveDate,
+    pub claim_status: String,
+    pub missing_admin_fields: Vec<String>,
+    pub administrative_note: String,
+}
+
+/// Exact bounded shareable fact payload (Design §5).
+/// Intentionally omits raw clinical notes, private markers, and internal offsets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShareableFactPayload {
+    pub fact_id: String,
+    pub version: i32,
+    pub patient_id: String,
+    pub kind: String,
+    pub substance: String,
+    pub manifestation: String,
+    pub verification: String,
+    pub observed_on: NaiveDate,
+    pub receipt: String,
+}
+
+impl ShareableFactPayload {
+    pub fn canonical_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn canonical_sha256(&self) -> Result<String, serde_json::Error> {
+        let bytes = self.canonical_json()?;
+        Ok(sha256_hex(bytes.as_bytes()))
+    }
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PharmacyOutcome {
+    HistoryUnresolved,
+    ReviewRequired,
+    SourceUnavailable,
+    AccessRestricted,
+    VerificationPending,
+    NoMatchInScope,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressEvent {
+    pub run_id: Option<Uuid>,
+    pub publication_id: Option<String>,
+    pub patient_id: String,
+    pub stage: String,
+    pub status: String,
+    pub timestamp: DateTime<Utc>,
+}

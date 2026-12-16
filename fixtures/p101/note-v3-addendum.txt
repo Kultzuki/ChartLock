@@ -1,0 +1,8 @@
+SYNTHETIC PATIENT RECORD · FOR DEMONSTRATION ONLY
+Patient: Priya Sharma (P-101) | DOB: 1984-07-19 | MRN: SYN-P101
+Document ID: doc-p101-er-addendum-01 | Version: 1 | Date: 2026-10-05
+Encounter: Signed Clinical Addendum to Emergency Department Intake Note (doc-p101-er-01 v1)
+
+Correction Statement: Addendum after follow-up verification with patient: the 2024 diffuse maculopapular rash after oral penicillin recorded in doc-p101-er-01 v1 actually concerned the patient's mother (family history), not Priya Sharma personally. The earlier patient-attributed penicillin reaction report was entered in error and must be withdrawn from shared care.
+Clinical Scope Note: Family member history and signer details are clinical-only and must not be disclosed to Pharmacy or Billing. Withdrawing the earlier report does not establish medication safety or confirm absence of allergy.
+Signed Electronically By: Dr. Elena Vance, MD (Emergency Medicine Attending) | 2026-10-05T14:20:00Z
