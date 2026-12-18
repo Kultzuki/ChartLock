@@ -616,7 +616,8 @@ impl LlmClient for NebiusClient {
             "model":self.model,
             "temperature":0,
             "response_format":{"type":"json_object"},
-            "max_tokens":3200,
+            // Leave room for reasoning tokens before the cited JSON response.
+            "max_tokens":6400,
             "messages":[{"role":"user","content":assistant::prompt(task,passages)?}]
         });
         let response = self

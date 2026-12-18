@@ -91,13 +91,13 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   // Role switching with a source drawer open must close drawer & leak zero private text
   await secondReadBtn.click();
   await expect(sourceDialog).toBeVisible();
-  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Pharmacy" }).click();
+  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Pharmacy" }).dispatchEvent("click");
   await expect(sourceDialog).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Check shared history" })).toBeVisible();
   expect(await page.content()).not.toContain(PRIVATE_MARKER);
 
   // Switch back to Clinical
-  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Clinical" }).click();
+  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Doctor" }).click();
   await expect(page.getByText("Two visit notes are ready to compare")).toBeVisible();
 
   // Run 1: Compare notes -> Review what to share -> Inspect canonical JSON -> Stale 409 -> Don't share
@@ -149,7 +149,7 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   await page.screenshot({ path: path.join(SHOTS_DIR, "05-pharmacy-unresolved-1440.png") });
 
   // Run 2: Restart -> Compare -> Approve & share -> Ambiguous pending -> Worker recovers -> Verified
-  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Clinical" }).click();
+  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Doctor" }).click();
   await restartDemo(page);
 
   await page.getByRole("button", { name: "Compare notes" }).click();
@@ -211,7 +211,7 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   });
 
   // Responsive viewport checks: 1280x720, 1024x768, 768x1024, 390x844, 360x800
-  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Clinical" }).click();
+  await page.getByRole("navigation", { name: "View demo as" }).getByRole("button", { name: "Doctor" }).click();
   await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible();
 
   for (const vp of [

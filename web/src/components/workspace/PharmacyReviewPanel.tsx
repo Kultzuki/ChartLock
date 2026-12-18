@@ -236,7 +236,7 @@ export function PharmacyReviewPanel({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[#28352F]">
-                    The correction arrived. Check again.
+                    {"The " + (outdatedHistoryDecision ? "correction" : "shared report") + " arrived. Check again."}
                   </h2>
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#F8EBCA] px-2.5 py-0.5 text-[11px] font-semibold text-[#9A5B13] ring-1 ring-[#ECD49E]">
                     Check again
@@ -246,8 +246,8 @@ export function PharmacyReviewPanel({
                   Pharmacy hasn’t checked the updated record yet.
                 </p>
                 <p className="mt-1.5 max-w-[62ch] text-[14px] leading-relaxed text-[#53625A]">
-                  The earlier alert is out of date. Select <strong className="font-semibold text-[#28352F]">Check shared history</strong>{" "}
-                  to review the corrected information. The correction alone cannot tell you if the medicine is safe.
+                  {outdatedHistoryDecision ? "The earlier alert is out of date. " : ""}Select <strong className="font-semibold text-[#28352F]">Check shared history</strong>{" "}
+                  to review the corrected information. This update alone cannot tell you if the medicine is safe.
                 </p>
               </div>
             </div>

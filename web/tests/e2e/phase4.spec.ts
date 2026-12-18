@@ -61,40 +61,43 @@ test("Phase 4: Evidence quality states, current vs example labels, role restrict
 
   // Open Decision Timeline (Clinical view) -> verify Phase 4 Evidence Quality & Clinical Reference Checks
   await page
-    .getByRole("navigation", { name: "Primary sections" })
+    .getByRole("navigation", { name: "Workspace sections" })
     .getByRole("button", { name: "Decisions" })
     .click();
 
   const evSection = page.getByRole("region", { name: "Evidence quality and reference checks" });
   await expect(evSection).toBeVisible({ timeout: 10_000 });
-  await expect(evSection.getByText("DEMO-EGFR-FRESHNESS-180D (180 days in this demo)")).toBeVisible();
+  await expect(evSection.getByText("Lab window: 180 days")).toBeVisible();
 
   // Verify Current chart vs Practice examples separation
   const currentBlock = evSection.getByTestId("current-chart-assessment");
   await expect(currentBlock).toBeVisible();
   await expect(currentBlock.getByText("Current chart", { exact: true })).toBeVisible();
-  await expect(currentBlock.getByText("DISCREPANCY", { exact: true })).toBeVisible();
+  await expect(currentBlock.getByText("Records disagree", { exact: true })).toBeVisible();
 
   const examplesBlock = evSection.getByTestId("evidence-check-examples");
   await expect(examplesBlock.getByText("Practice examples")).toBeVisible();
+  await examplesBlock.locator("summary").first().click();
   await expect(examplesBlock.getByText("Example check", { exact: true }).first()).toBeVisible();
 
   // Verify E07 (strong document match 0.96 cannot supply missing lab) AND E08 (valid SQL lab survives weak text 0.21)
   const e07Card = evSection.locator("article", { hasText: "(E07)" });
   await expect(e07Card).toBeVisible();
+  await e07Card.locator("summary").click();
   await expect(e07Card.getByText("Search match: 0.96")).toBeVisible();
   await expect(e07Card.getByText("Lab result on file: No")).toBeVisible();
 
   const e08Card = evSection.locator("article", { hasText: "(E08)" });
   await expect(e08Card).toBeVisible();
+  await e08Card.locator("summary").click();
   await expect(e08Card.getByText("Search match: 0.21")).toBeVisible();
   await expect(e08Card.getByText("Lab result on file: Yes")).toBeVisible();
 
   // Verify Stale, Invalid, Conflicting results, Source Unavailable, and Access Restricted cards
-  await expect(evSection.getByText("STALE", { exact: true })).toBeVisible();
-  await expect(evSection.getByText("INVALID_EVIDENCE", { exact: true })).toBeVisible();
-  await expect(evSection.getByText("SOURCE_UNAVAILABLE", { exact: true })).toBeVisible();
-  await expect(evSection.getByText("ACCESS_RESTRICTED", { exact: true })).toBeVisible();
+  await expect(evSection.getByText("Outdated result", { exact: true })).toBeVisible();
+  await expect(evSection.getByText("Unusable result", { exact: true })).toBeVisible();
+  await expect(evSection.getByText("System offline", { exact: true })).toBeVisible();
+  await expect(evSection.getByText("Access blocked", { exact: true })).toBeVisible();
 
   // Expand reviewed primary references & hashes
   await evSection.getByText(/Sources used for these checks \(4\)/i).click();
@@ -112,7 +115,7 @@ test("Phase 4: Evidence quality states, current vs example labels, role restrict
   await filterTabs.getByRole("tab", { name: "Notes and lab results" }).click();
   await expect(evSection.getByText("Strong document match cannot supply missing lab (E07)")).toBeVisible();
   await expect(evSection.getByText("Valid structured result survives weak text match (E08)")).toBeVisible();
-  await expect(evSection.getByText("STALE", { exact: true })).toHaveCount(0);
+  await expect(evSection.getByText("Outdated result", { exact: true })).toHaveCount(0);
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.waitForTimeout(80);
   await page.screenshot({ path: path.join(SHOTS_DIR, "p4-02-e07-e08-contrast-1440.png"), fullPage: true });
@@ -142,7 +145,7 @@ test("Phase 4: Evidence quality states, current vs example labels, role restrict
   await expect(evSection).toBeVisible({ timeout: 10_000 });
   await expect(evSection.getByTestId("current-chart-assessment")).toHaveCount(0);
   await expect(evSection.getByText("Access check", { exact: true })).toBeVisible();
-  await expect(evSection.getByText("ACCESS_RESTRICTED")).toBeVisible();
+  await expect(evSection.getByText("Access blocked")).toBeVisible();
   await expect(evSection.getByText("Search match: 0.96")).toHaveCount(0);
   await expect(evSection.getByText(/Sources used for these checks/i)).toHaveCount(0);
   const billingHtml = await page.content();
@@ -155,10 +158,11 @@ test("Phase 4: Evidence quality states, current vs example labels, role restrict
   // Post-correction check: return to Clinical, complete verified withdrawal, verify Evidence Quality panel updates!
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
+  await expect(evSection.getByTestId("current-chart-assessment")).toBeVisible();
   await page
-    .getByRole("navigation", { name: "Primary sections" })
+    .getByRole("navigation", { name: "Workspace sections" })
     .getByRole("button", { name: "Patient chart" })
     .click();
 
@@ -180,13 +184,13 @@ test("Phase 4: Evidence quality states, current vs example labels, role restrict
   expect(runWorker()).toBe(0);
 
   await page
-    .getByRole("navigation", { name: "Primary sections" })
+    .getByRole("navigation", { name: "Workspace sections" })
     .getByRole("button", { name: "Decisions" })
     .click();
   await expect(evSection).toBeVisible({ timeout: 10_000 });
   const correctedBlock = evSection.getByTestId("current-chart-assessment");
   await expect(correctedBlock).toBeVisible();
-  await expect(correctedBlock.getByText("NO_PATIENT_ASSERTION", { exact: true })).toBeVisible({
+  await expect(correctedBlock.getByText("No personal allergy", { exact: true })).toBeVisible({
     timeout: 10_000,
   });
   await expect(correctedBlock.getByText(/Active chart corrected/i)).toBeVisible();

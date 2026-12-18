@@ -443,6 +443,50 @@ export default function ChartLockWorkspacePage() {
     }
   };
 
+  useEffect(() => {
+    setExtracting(false);
+    setSubmittingDecision(false);
+    setCreatingHandoff(false);
+    setLoadingAddendum(false);
+    setProposingCorrection(false);
+    setRunningPharmacy(false);
+    setLoadingClaim(false);
+    setRequestingBillingDenial(false);
+  }, [activeScreen, selectedPatientId, principal?.session_id]);
+
+  useEffect(() => {
+    if (!principal || health?.mode === "fixture") return;
+    const invalidate = () => {
+      sessionEpoch.current++;
+      sessionAbortRef.current?.abort();
+      replayAbortRef.current?.abort();
+      document.body.style.visibility = "hidden";
+      window.location.replace("/");
+    };
+    let current = true;
+    const check = async () => {
+      if (document.hidden) return;
+      try {
+        const result = await api.me();
+        if (current && result.principal.session_id !== principal.session_id) invalidate();
+      } catch { if (current) invalidate(); }
+    };
+    const channel = new BroadcastChannel("chartlock-session");
+    channel.onmessage = invalidate;
+    const timer = window.setInterval(check, 30000);
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      current = false;
+      channel.close();
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [principal, health?.mode]);
+
   const handleSelectScreen = async (nextScreen: ActiveScreen) => {
     if (switchingRole || nextScreen === activeScreen) return;
     // Leaving privileged comparison while signed in as demo_coordinator returns to clinician_1 cleanly
@@ -816,6 +860,8 @@ export default function ChartLockWorkspacePage() {
     : [];
 
   // Show the sign-in screen first whenever no authenticated session is active.
+  if (!health) return <main role="status" className="p-8">{loading ? "Opening ChartLock…" : "Could not connect to ChartLock. Start the connected API and refresh."}</main>;
+
   if (health && !principal && !loading) {
     return <LoginScreen mode={health.mode} onSuccess={() => window.location.reload()} />;
   }
@@ -836,6 +882,13 @@ export default function ChartLockWorkspacePage() {
   const handleSignOut = async () => {
     try {
       await api.logout();
+      sessionEpoch.current++;
+      sessionAbortRef.current?.abort();
+      replayAbortRef.current?.abort();
+      clearTransientUiState();
+      const channel = new BroadcastChannel("chartlock-session");
+      channel.postMessage("signed-out");
+      channel.close();
       setPrincipal(null);
       setClinicalWs(null);
       setPharmacyWs(null);
@@ -873,6 +926,7 @@ export default function ChartLockWorkspacePage() {
           <nav className="space-y-1 p-3" aria-label="Workspace sections">
             <button
               type="button"
+              disabled={switchingRole}
               onClick={() => handleSelectScreen("workspace")}
               className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium transition-colors ${
                 activeScreen === "workspace"
@@ -886,6 +940,7 @@ export default function ChartLockWorkspacePage() {
 
             <button
               type="button"
+              disabled={switchingRole}
               onClick={() => handleSelectScreen("timeline")}
               className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium transition-colors ${
                 activeScreen === "timeline"
@@ -899,6 +954,7 @@ export default function ChartLockWorkspacePage() {
 
             <button
               type="button"
+              disabled={switchingRole}
               onClick={() => handleSelectScreen("comparison")}
               className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium transition-colors ${
                 activeScreen === "comparison"
@@ -1142,6 +1198,7 @@ export default function ChartLockWorkspacePage() {
       >
         <button
           type="button"
+          disabled={switchingRole}
           onClick={() => handleSelectScreen("workspace")}
           aria-current={activeScreen === "workspace" ? "page" : undefined}
           className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold transition-colors ${
@@ -1154,6 +1211,7 @@ export default function ChartLockWorkspacePage() {
 
         <button
           type="button"
+          disabled={switchingRole}
           onClick={() => handleSelectScreen("timeline")}
           aria-current={activeScreen === "timeline" ? "page" : undefined}
           className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold transition-colors ${
@@ -1166,6 +1224,7 @@ export default function ChartLockWorkspacePage() {
 
         <button
           type="button"
+          disabled={switchingRole}
           onClick={() => handleSelectScreen("comparison")}
           aria-current={activeScreen === "comparison" ? "page" : undefined}
           className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold transition-colors ${

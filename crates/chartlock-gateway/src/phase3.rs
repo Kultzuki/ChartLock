@@ -409,11 +409,19 @@ pub async fn build_decision_timeline_impl(
         .await?;
     let audits = db.list_audit_events(patient_id, principal).await?;
 
+    // A pre-publication check has no fact dependency. Preserve it as a
+    // baseline without describing it as a current verified finding.
+    let has_publication = matches!(principal.role, Role::Clinical | Role::Pharmacy)
+        && (db
+            .get_active_published_fact(patient_id, mode, principal.role.as_str())
+            .await?
+            .is_some()
+            || db.has_pending_withdrawal(patient_id, mode).await?.is_some());
     let mut events: Vec<TimelineEntry> = Vec::new();
     let provider_trace_status = if mode == RuntimeMode::Fixture {
         "Local synthetic fixture mode — Meko operations are simulated locally; native Meko Observe cloud traces remain pending connected verification.".to_string()
     } else {
-        "Connected mode — verified provider references are displayed when returned by Meko Observe."
+        "Connected mode. Conversation references are recorded locally. Native Observe traces require separate verification."
             .to_string()
     };
 
@@ -570,13 +578,14 @@ pub async fn build_decision_timeline_impl(
             for job in &outbox_jobs {
                 let is_withdrawal = job.approved_payload_json["kind"] == "reaction_withdrawn";
                 let verified = job.state == "published_verified";
-                let is_real_trace = job
-                    .meko_conversation_id
-                    .as_deref()
-                    .is_some_and(|id| !id.starts_with("fixture-"));
+                let has_conversation = mode != RuntimeMode::Fixture
+                    && job
+                        .meko_conversation_id
+                        .as_deref()
+                        .is_some_and(|id| !id.starts_with("fixture-"));
                 events.push(TimelineEntry {
                     entry_id: format!("pub-{}", job.outbox_id),
-                    timestamp: Utc::now(), // adjusted below if audit matches
+                    timestamp: job.changed_at,
                     stage: if is_withdrawal {
                         "correction".into()
                     } else {
@@ -612,18 +621,22 @@ pub async fn build_decision_timeline_impl(
                     } else {
                         "amber".into()
                     },
-                    source_layer: if is_real_trace {
+                    source_layer: if has_conversation {
                         "meko_cloud".into()
+                    } else if mode != RuntimeMode::Fixture {
+                        "sql_record".into()
                     } else {
                         "meko_fixture".into()
                     },
                     meko_event: true,
-                    native_trace_available: is_real_trace,
-                    trace_note: if is_real_trace {
+                    native_trace_available: false,
+                    trace_note: if has_conversation {
                         format!(
-                            "Verified Meko conversation reference {}",
+                            "Recorded Meko conversation reference {}",
                             job.meko_conversation_id.as_deref().unwrap_or("unknown")
                         )
+                    } else if mode != RuntimeMode::Fixture {
+                        "No conversation reference recorded for this event.".into()
                     } else {
                         "Local fixture Meko adapter — native Meko Observe cloud trace unavailable until connected verification.".into()
                     },
@@ -639,25 +652,13 @@ pub async fn build_decision_timeline_impl(
                 });
             }
 
-            // Fix publisher timestamps from corresponding audit events when present
-            for entry in &mut events {
-                if let Some(ref pub_id) = entry.publication_id
-                    && entry.actor_role == "publisher"
-                    && let Some(ev) = audits.iter().find(|a| {
-                        a.actor_role == "publisher"
-                            && a.action == "publish_and_verify_shared_fact"
-                            && a.sanitized_summary
-                                .contains(entry.fact_ref.as_deref().unwrap_or(pub_id.as_str()))
-                    })
-                {
-                    entry.timestamp = ev.created_at;
-                }
-            }
-
             // 4. Pharmacy & Clinical decisions (including invalidations and replacements)
             for d in &decisions {
                 let is_handoff = d.role == "clinical" && d.outcome == "handoff_prepared";
                 let is_outdated = d.status == "outdated";
+                let baseline = d.role == "pharmacy"
+                    && d.fact_id.is_none()
+                    && d.outcome == "history_unresolved";
                 let fact_ver_str = d
                     .fact_id
                     .as_ref()
@@ -667,7 +668,7 @@ pub async fn build_decision_timeline_impl(
                     .evidence_snapshot_json
                     .get("fact_verification")
                     .and_then(|v| v.as_str());
-                let is_real_trace = mode != RuntimeMode::Fixture
+                let has_conversation = mode != RuntimeMode::Fixture
                     && d.meko_trace_ref
                         .as_deref()
                         .is_some_and(|r| !r.starts_with("fixture-") && r != "update-pending");
@@ -715,7 +716,9 @@ pub async fn build_decision_timeline_impl(
                             outcome_human_label(&d.outcome, fact_verification)
                         )
                     },
-                    summary: if is_outdated {
+                    summary: if baseline {
+                        "No approved history was retrieved for this check. Allergy status was unresolved.".into()
+                    } else if is_outdated {
                         d.outdated_reason.clone().unwrap_or_else(|| {
                             "Marked outdated after underlying shared fact was withdrawn.".into()
                         })
@@ -727,7 +730,9 @@ pub async fn build_decision_timeline_impl(
                             d.rule_id, d.rule_version
                         )
                     },
-                    outcome_label: if is_outdated {
+                    outcome_label: if baseline && has_publication {
+                        "Earlier check · History unresolved".into()
+                    } else if is_outdated {
                         "Outdated (Historical)".into()
                     } else {
                         format!(
@@ -744,18 +749,22 @@ pub async fn build_decision_timeline_impl(
                     },
                     source_layer: if is_handoff {
                         "clinical_artifact".into()
-                    } else if is_real_trace {
+                    } else if has_conversation {
                         "meko_cloud".into()
+                    } else if mode != RuntimeMode::Fixture {
+                        "sql_record".into()
                     } else {
                         "meko_fixture".into()
                     },
                     meko_event: d.meko_trace_ref.is_some(),
-                    native_trace_available: is_real_trace,
-                    trace_note: if is_real_trace {
+                    native_trace_available: false,
+                    trace_note: if has_conversation {
                         format!(
                             "Recorded provider reference {} (verify directly in Meko Observe)",
                             d.meko_trace_ref.as_deref().unwrap_or("")
                         )
+                    } else if mode != RuntimeMode::Fixture {
+                        "No conversation reference recorded for this event.".into()
                     } else {
                         "Local fixture run — no native Meko Observe cloud trace in offline fixture mode.".into()
                     },
@@ -767,7 +776,7 @@ pub async fn build_decision_timeline_impl(
                     artifact_decision_id: if is_handoff { Some(d.decision_id) } else { None },
                     source_doc_id: None,
                     replay_decision_id: Some(d.decision_id),
-                    is_historical: is_outdated,
+                    is_historical: is_outdated || (baseline && has_publication),
                 });
             }
 
@@ -1143,11 +1152,14 @@ pub async fn build_decision_timeline_impl(
         Role::Pharmacy => {
             for d in &decisions {
                 let is_outdated = d.status == "outdated";
+                let baseline = d.role == "pharmacy"
+                    && d.fact_id.is_none()
+                    && d.outcome == "history_unresolved";
                 let fact_verification = d
                     .evidence_snapshot_json
                     .get("fact_verification")
                     .and_then(|v| v.as_str());
-                let is_real_trace = mode != RuntimeMode::Fixture
+                let has_conversation = mode != RuntimeMode::Fixture
                     && d.meko_trace_ref
                         .as_deref()
                         .is_some_and(|r| !r.starts_with("fixture-") && r != "update-pending");
@@ -1162,14 +1174,18 @@ pub async fn build_decision_timeline_impl(
                         d.order_id.as_deref().unwrap_or("proposed order"),
                         outcome_human_label(&d.outcome, fact_verification)
                     ),
-                    summary: if is_outdated {
+                    summary: if baseline {
+                        "No approved history was retrieved for this check. Allergy status was unresolved.".into()
+                    } else if is_outdated {
                         d.outdated_reason.clone().unwrap_or_else(|| {
                             "Marked outdated after shared-care withdrawal.".into()
                         })
                     } else {
                         "Evaluated proposed order from verified shared-care memory and reviewed rule.".into()
                     },
-                    outcome_label: if is_outdated {
+                    outcome_label: if baseline && has_publication {
+                        "Earlier check · History unresolved".into()
+                    } else if is_outdated {
                         "Outdated (Historical)".into()
                     } else {
                         format!("Current · {}", outcome_human_label(&d.outcome, fact_verification))
@@ -1179,18 +1195,22 @@ pub async fn build_decision_timeline_impl(
                     } else {
                         "amber".into()
                     },
-                    source_layer: if is_real_trace {
+                    source_layer: if has_conversation {
                         "meko_cloud".into()
+                    } else if mode != RuntimeMode::Fixture {
+                        "sql_record".into()
                     } else {
                         "meko_fixture".into()
                     },
                     meko_event: true,
-                    native_trace_available: is_real_trace,
-                    trace_note: if is_real_trace {
+                    native_trace_available: false,
+                    trace_note: if has_conversation {
                         format!(
-                            "Verified provider reference {}",
+                            "Recorded conversation reference {}",
                             d.meko_trace_ref.as_deref().unwrap_or("")
                         )
+                    } else if mode != RuntimeMode::Fixture {
+                        "No conversation reference recorded for this event.".into()
                     } else {
                         "Local fixture Meko lookup — native Observe trace pending connected verification.".into()
                     },
@@ -1206,7 +1226,7 @@ pub async fn build_decision_timeline_impl(
                     artifact_decision_id: None,
                     source_doc_id: None,
                     replay_decision_id: Some(d.decision_id),
-                    is_historical: is_outdated,
+                    is_historical: is_outdated || (baseline && has_publication),
                 });
             }
 
@@ -2087,6 +2107,9 @@ pub async fn build_evidence_checks_view_impl(
                         | "approved_for_publish"
                         | "publishing"
                         | "delivery_ambiguous"
+                        | "approved_queued"
+                        | "ambiguous_reconciling"
+                        | "verification_failed"
                 )
         });
         let rejected_withdrawal = fact_versions
@@ -2152,7 +2175,22 @@ pub async fn build_evidence_checks_view_impl(
                 .cloned()
                 .collect();
             let mut eval = chartlock_core::evaluate_clinical_notes_evidence(&base_docs);
-            if let Some(w) = pending_withdrawal {
+            if let Some(w) = pending_withdrawal.filter(|w| {
+                matches!(
+                    w.status.as_str(),
+                    "approved_queued"
+                        | "publishing"
+                        | "ambiguous_reconciling"
+                        | "verification_failed"
+                )
+            }) {
+                eval.headline = "Approved correction · earlier report blocked".into();
+                eval.policy_note = Some(format!(
+                    "Withdrawal v{} approved. The previous report is blocked. Publication status is {}.",
+                    w.version, w.status
+                ));
+                eval.explanation = "Wait for verification and a fresh Pharmacy check.".into();
+            } else if let Some(w) = pending_withdrawal {
                 eval.headline = format!(
                     "Withdrawal {} ({} v{}) — prior discrepancy remains active until verified",
                     w.status, w.fact_id, w.version

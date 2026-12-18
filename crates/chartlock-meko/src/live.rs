@@ -16,6 +16,7 @@ pub struct LiveMekoAdapter {
     mcp_url: String,
     budget: usize,
     calls: AtomicUsize,
+    usage: Option<chartlock_db::DbRepo>,
 }
 
 impl LiveMekoAdapter {
@@ -45,12 +46,19 @@ impl LiveMekoAdapter {
             mcp_url,
             budget,
             calls: AtomicUsize::new(0),
+            usage: None,
         })
     }
 
     /// Bind one server credential to the configured synthetic patient packs.
     /// Never create packs, edit policy, or fall back to the account default.
     pub async fn connected(cfg: &chartlock_core::AppConfig) -> Result<Self, MekoError> {
+        Self::metered(cfg, None).await
+    }
+    pub async fn metered(
+        cfg: &chartlock_core::AppConfig,
+        usage: Option<chartlock_db::DbRepo>,
+    ) -> Result<Self, MekoError> {
         use chartlock_core::RuntimeMode;
         let local = cfg.mode == RuntimeMode::Integration
             && [
@@ -72,7 +80,7 @@ impl LiveMekoAdapter {
                 "untrusted connected provider endpoints".into(),
             ));
         }
-        let client = Self::new(
+        let mut client = Self::new(
             cfg.meko_api_key
                 .clone()
                 .filter(|key| !key.is_empty())
@@ -81,6 +89,7 @@ impl LiveMekoAdapter {
             cfg.meko_mcp_url.clone(),
             cfg.meko_call_budget,
         )?;
+        client.usage = usage;
         let mut problems = Vec::new();
         for (patient, packs) in [("p101", &cfg.p101_packs), ("p102", &cfg.p102_packs)] {
             if patient == "p102" && packs.is_empty() {
@@ -89,7 +98,7 @@ impl LiveMekoAdapter {
             for domain in ["clinical", "pharmacy", "billing", "shared_care"] {
                 let id = packs.get(domain).ok_or_else(unknown)?;
                 uuid::Uuid::parse_str(id).map_err(|_| unknown())?;
-                client.consume_budget()?;
+                client.attempt("verify_pack").await?;
                 let response = client
                     .http
                     .get(format!("{}/datapacks/{id}", client.api_url))
@@ -124,6 +133,15 @@ impl LiveMekoAdapter {
         Ok(client)
     }
 
+    async fn attempt(&self, operation: &str) -> Result<(), MekoError> {
+        self.consume_budget()?;
+        if let Some(db) = &self.usage {
+            db.record_quota_usage("meko", operation, None, "attempt", 0, 0, 0)
+                .await
+                .map_err(|_| MekoError::Unavailable("Cannot record Meko attempt".into()))?;
+        }
+        Ok(())
+    }
     fn consume_budget(&self) -> Result<(), MekoError> {
         let prev = self.calls.fetch_add(1, Ordering::SeqCst);
         chartlock_core::record_scoped_meko_call();
@@ -142,7 +160,7 @@ impl LiveMekoAdapter {
         tool_name: &str,
         arguments: serde_json::Value,
     ) -> Result<serde_json::Value, MekoError> {
-        self.consume_budget()?;
+        self.attempt(tool_name).await?;
         let tool_params = rmcp::model::CallToolRequestParams::new(tool_name.to_string())
             .with_arguments(arguments.as_object().cloned().unwrap_or_default());
         let payload = serde_json::json!({

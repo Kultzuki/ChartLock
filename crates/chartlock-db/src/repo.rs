@@ -92,6 +92,8 @@ pub struct FactVersionRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutboxJob {
+    #[serde(skip)]
+    pub changed_at: DateTime<Utc>,
     pub delivery_started: bool,
     #[serde(skip)]
     pub verified_destination: Option<String>,
@@ -1454,7 +1456,7 @@ impl DbRepo {
             "SELECT o.outbox_id, o.publication_id, o.fact_id, o.fact_version, o.patient_id,
                     o.destination_pack_domain, o.approved_payload_json, o.approved_payload_sha256,
                     o.state, o.attempt_count, o.max_attempts, o.meko_conversation_id, o.remote_memory_id,
-                    o.add_to_promote_ms, o.promote_to_visible_ms, o.last_error, o.delivery_started
+                    o.add_to_promote_ms, o.promote_to_visible_ms, o.last_error, o.delivery_started, o.updated_at
              FROM publication_outbox o
              JOIN approvals a
                ON a.publication_id = o.publication_id
@@ -1902,7 +1904,7 @@ impl DbRepo {
             "SELECT outbox_id, publication_id, fact_id, fact_version, patient_id,
                     destination_pack_domain, approved_payload_json, approved_payload_sha256,
                     state, attempt_count, max_attempts, meko_conversation_id, remote_memory_id,
-                    add_to_promote_ms, promote_to_visible_ms, last_error,delivery_started
+                    add_to_promote_ms, promote_to_visible_ms, last_error,delivery_started,updated_at
              FROM publication_outbox
              WHERE fact_id = $1 AND fact_version = $2",
         )
@@ -1920,12 +1922,19 @@ impl DbRepo {
         &self,
         mode: RuntimeMode,
     ) -> Result<Option<(Transaction<'static, Postgres>, OutboxJob)>, DbError> {
+        self.take_delivery(mode, false).await
+    }
+    pub async fn take_delivery(
+        &self,
+        mode: RuntimeMode,
+        existing: bool,
+    ) -> Result<Option<(Transaction<'static, Postgres>, OutboxJob)>, DbError> {
         let Some(guard) = self.publisher_guard().await? else {
             return Ok(None);
         };
         self.recover_interrupted_outbox_jobs(mode).await?;
         Ok(self
-            .claim_next_outbox_job(mode)
+            .claim_next_outbox_job(mode, existing)
             .await?
             .map(|job| (guard, job)))
     }
@@ -1936,14 +1945,17 @@ impl DbRepo {
             .await?;
         Ok(held.then_some(guard))
     }
-    async fn claim_next_outbox_job(&self, mode: RuntimeMode) -> Result<Option<OutboxJob>, DbError> {
+    async fn claim_next_outbox_job(
+        &self,
+        mode: RuntimeMode,
+        existing: bool,
+    ) -> Result<Option<OutboxJob>, DbError> {
         let candidate_patients: Vec<String> = sqlx::query_scalar(
             "SELECT DISTINCT o.patient_id
              FROM publication_outbox o
-             WHERE o.state IN ('queued','ambiguous_reconciling','failed_retryable')
-               AND o.attempt_count < o.max_attempts
+             WHERE ($1 AND o.state='failed_review_required' AND o.remote_memory_id IS NOT NULL) OR (NOT $1 AND o.state IN ('queued','ambiguous_reconciling','failed_retryable') AND o.attempt_count < o.max_attempts)
              ORDER BY o.patient_id ASC",
-        )
+        ).bind(existing)
         .fetch_all(&self.pool)
         .await?;
 
@@ -1962,14 +1974,16 @@ impl DbRepo {
                    AND a.policy_version=$2 AND a.decision='approved'
                    AND a.destination_domain=b.domain AND a.approved_payload_sha256=o.approved_payload_sha256
                    AND f.approved_payload_sha256=o.approved_payload_sha256 AND f.approved_payload_json=o.approved_payload_json
-                   AND f.status IN ('approved_queued','publishing','ambiguous_reconciling')
+                   AND (($4 AND f.status='verification_failed' AND o.state='failed_review_required'
+                     AND o.delivery_started AND o.remote_memory_id IS NOT NULL AND o.meko_conversation_id IS NOT NULL)
+                     OR (NOT $4 AND f.status IN ('approved_queued','publishing','ambiguous_reconciling')
                    AND o.state IN ('queued','ambiguous_reconciling','failed_retryable')
-                   AND o.attempt_count<o.max_attempts
+                   AND o.attempt_count<o.max_attempts))
                  ORDER BY o.created_at LIMIT 1 FOR UPDATE OF o SKIP LOCKED",
             )
             .bind(mode.as_str())
             .bind(POLICY_VERSION)
-            .bind(&patient_id)
+            .bind(&patient_id).bind(existing)
             .fetch_optional(&mut *tx)
             .await?;
 
@@ -1981,10 +1995,10 @@ impl DbRepo {
 
             sqlx::query(
                 "UPDATE publication_outbox
-                 SET state = 'publishing', attempt_count = attempt_count + 1, locked_at = NOW(), updated_at = NOW()
+                 SET state = 'publishing', attempt_count = attempt_count + $2, locked_at = NOW(), updated_at = NOW()
                  WHERE outbox_id = $1",
             )
-            .bind(job.outbox_id)
+            .bind(job.outbox_id).bind(i32::from(!existing))
             .execute(&mut *tx)
             .await?;
 
@@ -1998,7 +2012,7 @@ impl DbRepo {
             .await?;
 
             tx.commit().await?;
-            job.attempt_count += 1;
+            job.attempt_count += i32::from(!existing);
             job.state = "publishing".to_string();
             return Ok(Some(job));
         }
@@ -3306,7 +3320,7 @@ impl DbRepo {
             "SELECT outbox_id, publication_id, fact_id, fact_version, patient_id,
                     destination_pack_domain, approved_payload_json, approved_payload_sha256,
                     state, attempt_count, max_attempts, meko_conversation_id, remote_memory_id,
-                    add_to_promote_ms, promote_to_visible_ms, last_error, delivery_started
+                    add_to_promote_ms, promote_to_visible_ms, last_error, delivery_started, updated_at
              FROM publication_outbox
              WHERE patient_id = $1
              ORDER BY created_at ASC",
@@ -3421,6 +3435,7 @@ impl DbRepo {
         OutboxJob {
             verified_run: r.try_get("verified_run").ok(),
             verified_destination: r.try_get("verified_destination").ok(),
+            changed_at: r.get("updated_at"),
             delivery_started: r.get("delivery_started"),
             outbox_id: r.get("outbox_id"),
             publication_id: r.get("publication_id"),

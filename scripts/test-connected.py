@@ -111,7 +111,10 @@ class Provider(BaseHTTPRequestHandler):
                 memories.append(row)
                 result = dict(memory_id=row["memory_id"])
             elif name == "memory_get_all":
-                result = dict(memories=[m for m in memories if m["promoted"] == a["promoted"]], has_more=False)
+                if a["promoted"]:
+                    result = dict(promoted_memories=[dict(id=m["memory_id"],data=m["text"],promoted_to_kb_at="2026-12-18T00:00:00Z") for m in memories if m["promoted"]], total_pages=1)
+                else:
+                    result = dict(memories=[m for m in memories if not m["promoted"]], has_more=False)
             elif name == "memory_get_by_id":
                 result = next(m for m in memories if m["memory_id"] == a["memory_id"])
             elif name == "memory_promote":
@@ -133,10 +136,10 @@ def test(port, endpoint):
 
     def env(action):
         result = process_env(keys, providers, port, action)
-        result.update(MEKO_API_URL=endpoint, MEKO_MCP_URL=endpoint + "/mcp",
+        result.update(WEB_ORIGIN="http://127.0.0.1:3000",MEKO_API_URL=endpoint, MEKO_MCP_URL=endpoint + "/mcp",
                       NEBIUS_API_URL=endpoint, API_BIND_ADDR=f"127.0.0.1:{api_port}")
         return result
-    def request(path, body=None, cookie="", want=(200,), origin="http://127.0.0.1:13001"):
+    def request(path, body=None, cookie="", want=(200,), origin="http://127.0.0.1:3000"):
         c = http.client.HTTPConnection("127.0.0.1", api_port, timeout=10)
         c.request("GET" if body is None else "POST", "/api/" + path,
                   None if body is None else json.dumps(body),
@@ -176,6 +179,7 @@ def test(port, endpoint):
         request("clinical/patients/P-101/workspace",cookie=pharmacist,want=(403,))
         request("clinical/patients/P-102/workspace",cookie=clinician,want=(403,))
         assert not calls
+        baseline=request("health")[0]["quota"]["meko_calls_total"]
         assistant = "patients/P-101/assistant"
         def ask(cookie, question, want=(200,), **extra):
             session = request("auth/me", cookie=cookie)[0]["principal"]["session_id"]
@@ -183,6 +187,7 @@ def test(port, endpoint):
         ask(billing, "What allergies does the patient have?", (403,))
         ask(pharmacist, "Summarize clinical notes", (403,))
         assert not calls
+        assert request("health")[0]["quota"]["meko_calls_total"]==baseline
         assert ask(billing, "Summarize claim")["provider"]=="nebius"
         clinical = "clinical/patients/P-101/"
         pharmacy = "pharmacy/patients/P-101/reconcile"
@@ -200,6 +205,9 @@ def test(port, endpoint):
         publish()
         assert len(memories)==1 and memories[0]["promoted"]
         fresh = login("pharmacist_1","pharmacy")
+        gap=request("pharmacy/patients/P-101/workspace",cookie=fresh)[0]
+        assert gap["recheck_required"] and not gap["current_decision"]
+        assert request("health")[0]["quota"]["meko_calls_total"] > baseline
         result = request(pharmacy,{},fresh)[0]["evaluation"]
         assert fresh!=pharmacist and result["outcome"]=="review_required",result["outcome"]
         med = ask(fresh,"Summarize medication")
@@ -223,6 +231,8 @@ def test(port, endpoint):
                 dict(approve=True,fact_version=correction["version"],expected_review=correction["review"]["digest"]),clinician)
         assert request(pharmacy,{},pharmacist)[0]["evaluation"]["outcome"]=="verification_pending"
         assert "unconfirmed" not in json.dumps(ask(pharmacist,"Summarize medication"))
+        assessment=request("patients/P-101/evidence-checks", cookie=clinician)[0]["live_patient_assessment"]
+        assert "earlier report blocked" in assessment["headline"]
         assert calls.count("compose")==5
         usage=request("health")[0]["quota"]
         ask(clinician,"What is missing?",(503,))
@@ -231,6 +241,7 @@ def test(port, endpoint):
         assert updated["nebius_output_tokens"]==usage["nebius_output_tokens"]+100
         publish()
         assert len(memories)==2 and all(m["promoted"] for m in memories)
+        assert request("pharmacy/patients/P-101/workspace",cookie=pharmacist)[0]["recheck_required"]
         assert request(pharmacy,{},pharmacist)[0]["evaluation"]["outcome"]=="history_unresolved"
         historical = request("patients/P-101/decisions/"+handoff["decision_id"]+"/replay",cookie=clinician)[0]
         assert historical["is_historical"] and historical["verified_integrity"]
@@ -246,15 +257,15 @@ def browser_login(port):
     web = ROOT / "web"
     with socket.socket() as check:
         check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        check.bind(("127.0.0.1",13001))
-    app = subprocess.Popen(["node","node_modules/next/dist/bin/next","dev","-H","127.0.0.1","-p","13001"],
+        check.bind(("127.0.0.1",3000))
+    app = subprocess.Popen(["node","node_modules/next/dist/bin/next","dev","-H","127.0.0.1","-p","3000"],
         cwd=web, stdout=subprocess.DEVNULL, env=dict(LOCAL, NEXT_TELEMETRY_DISABLED="1",
         NEXT_PUBLIC_API_BASE_URL=f"http://127.0.0.1:{port}"))
     try:
         for _ in range(80):
             assert app.poll() is None
             try:
-                with socket.create_connection(("127.0.0.1",13001),timeout=.2):
+                with socket.create_connection(("127.0.0.1",3000),timeout=.2):
                     break
             except OSError:
                 time.sleep(.25)
@@ -263,20 +274,25 @@ const {chromium} = require('playwright');
 (async () => {
  const browser = await chromium.launch();
  try {
-  const page = await browser.newPage();
+  const context = await browser.newContext(); const page = await context.newPage();
   page.on('pageerror', e => console.error('client error:', e.name));
-  await page.goto('http://127.0.0.1:13001/');
+  await page.goto('http://127.0.0.1:3000/');
   page.setDefaultTimeout(10000);
   await page.getByRole('tab',{name:'Billing',exact:true}).click();
   await page.locator('input[type=password]').fill(process.env.SYNTHETIC_TEST_LOGIN);
   const workspace = page.waitForResponse(r => r.url().endsWith('/api/billing/patients/P-101/workspace') && r.status() === 200);
-  await page.getByRole('button',{name:'Login',exact:true}).click();
+  await page.getByRole('button',{name:'Sign in',exact:true}).click();
   await workspace;
-  await page.getByRole('button',{name:'Sign out',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Sign out',exact:true}).first().waitFor();
   const body=await page.locator('body').innerText();
   if(body.includes('PRIVATE-SYNTH')) throw Error('unexpected private content');
-  await page.getByRole('button',{name:'Sign out',exact:true}).click();
-  await page.getByRole('button',{name:'Login',exact:true}).waitFor();
+  const other = await page.context().newPage();
+  await other.goto(page.url());
+  await other.getByRole('region',{name:'Ask ChartLock'}).waitFor();
+  await page.getByRole('button',{name:'Sign out',exact:true}).first().click();
+  await other.getByRole('button',{name:'Sign in',exact:true}).waitFor();
+  if(await other.getByRole('region',{name:'Ask ChartLock'}).count()) throw Error('stale second tab');
+  await page.getByRole('button',{name:'Sign in',exact:true}).waitFor();
   console.log('PASS connected browser login and logout');
  } finally { await browser.close(); }
 })().catch(e=>{ console.error(e); process.exitCode=1 });

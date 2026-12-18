@@ -760,7 +760,7 @@ def render_markdown_report(
         "",
         f"- **Run ID**: `{run_config['run_id']}` | **Mode**: `{run_config['mode']}` | **External API calls**: `{run_config['external_api_calls_executed']}` | **Credits spent**: `{run_config['credits_spent']}`",
         f"- **Pinned model (preflight-only connected harness)**: `{run_config['pinned_model_id']}` via `{run_config['llm_provider']}` (`connected_execution_status: {run_config.get('connected_execution_status')}`)",
-        "- **Label & approval isolation**: `chartlock-eval` read ONLY model-input JSONL files (`label_files_read_by_evaluator: false`), verified canonical payload SHA-256 bindings before reconstructing any shared fact, and verified real Meko collective retrieval (including mixed v1+v2 packs).",
+        "- **Label & approval isolation**: `chartlock-eval` read ONLY model-input JSONL files (`label_files_read_by_evaluator: false`), verified canonical payload SHA-256 bindings before reconstructing any shared fact, and verified simulated collective retrieval (including mixed v1+v2 packs).",
         "- **Honesty disclosure**: All measurements below are **offline deterministic fixture runs** (`llm_calls = 0`). `held_out_v2` was previously scored in Phase 5; this repaired run is labeled a **regression verification rerun**, not a fresh untouched holdout. Live provider tokens, live LLM latency, and native Meko Observe traces remain unavailable until separately authorized connected execution.",
         "",
         "## 1. Frozen 50-Case Acceptance Coverage (Relevant Measured Denominators)",

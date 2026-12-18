@@ -84,7 +84,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
 
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await page.getByRole("button", { name: "Compare notes" }).click();
   await page.getByRole("button", { name: "Review what to share" }).click();
@@ -105,7 +105,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   // Clinical saves handoff, loads signed addendum, proposes & approves withdrawal
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await page.getByRole("button", { name: "Save handoff note" }).click();
   await expect(page.getByText("Handoff saved and verified")).toBeVisible();
@@ -130,7 +130,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   // Clinical saves revised handoff
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await page.getByRole("button", { name: "Prepare updated handoff" }).click();
   await expect(page.getByText("Revised handoff saved and verified")).toBeVisible();
@@ -221,7 +221,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
 
   // 3. Ordinary Billing user opening Access Comparison sees ONLY the authorization gate (zero privileged data!)
   await page
-    .getByRole("navigation", { name: "Primary sections" })
+    .getByRole("navigation", { name: "Workspace sections" })
     .getByRole("button", { name: "Compare roles" })
     .click();
   await expect(
@@ -275,12 +275,12 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .click();
   await expect(page.getByRole("heading", { name: "Priya Sharma" })).toBeVisible({ timeout: 10_000 });
   await page
-    .getByRole("navigation", { name: "Primary sections" })
+    .getByRole("navigation", { name: "Workspace sections" })
     .getByRole("button", { name: "Decisions" })
     .click();
 
   await expect(
-    page.getByRole("heading", { name: /Decisions · Priya Sharma/i })
+    page.getByRole("heading", { name: /Decisions & Chart Assessment/i })
   ).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("Saved history · AI was not run again")).toBeVisible();
   await expect(page.getByText(/What stayed the same · Priya V\. Sharma \(P-102\)/i)).toBeVisible();
@@ -325,7 +325,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .getByRole("button", { name: "Billing" })
     .click();
   await expect(
-    page.getByRole("heading", { name: /Decisions · Priya Sharma/i })
+    page.getByRole("heading", { name: /Decisions & Chart Assessment/i })
   ).toBeVisible();
   await expect(page.getByText("Blocked before opening the record").first()).toBeVisible();
   const billingTlHtml = await page.content();
@@ -358,11 +358,11 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   // 7. Race-safety check: switching from P-101 to P-102 while P-101 workspace fetch is delayed
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await expect(page.getByText("Dr. Meera Nair, MD")).toBeVisible({ timeout: 10_000 });
   await page
-    .getByRole("navigation", { name: "Primary sections" })
+    .getByRole("navigation", { name: "Workspace sections" })
     .getByRole("button", { name: "Patient chart" })
     .click();
   await expect(page.getByRole("heading", { name: "Priya Sharma" })).toBeVisible();

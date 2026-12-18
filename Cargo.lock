@@ -315,6 +315,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chartlock-core",
+ "chartlock-db",
  "chrono",
  "reqwest",
  "rmcp",

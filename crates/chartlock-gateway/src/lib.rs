@@ -875,6 +875,18 @@ impl PharmacyGateway {
                 )
                 .await?
         };
+        let active = self
+            .db
+            .get_active_published_fact(patient_id, self.mode, "pharmacy")
+            .await?;
+        let needs_check = active.as_ref().is_some_and(|(fact, job)| {
+            current_decision.as_ref().is_none_or(|d| {
+                d.fact_version != Some(fact.version)
+                    || d.fact_id.as_ref() != Some(&fact.fact_id)
+                    || d.fact_digest.as_ref() != Some(&job.approved_payload_sha256)
+            })
+        });
+        let current_decision = current_decision.filter(|_| !needs_check);
         let latest_outdated_decision = self
             .db
             .find_latest_decision_for_role(
@@ -891,7 +903,7 @@ impl PharmacyGateway {
         // and recheck_required is true — never present an outdated alert as latest_evaluation.
         let recheck_required = pending_job.is_none()
             && current_decision.is_none()
-            && latest_outdated_decision.is_some();
+            && (needs_check || latest_outdated_decision.is_some());
 
         let latest_eval = if let Some(ref pj) = pending_job {
             proposed_order.as_ref().map(|order| MedicationRuleEvaluation {
@@ -1408,13 +1420,20 @@ impl PublisherGateway {
     }
 
     pub async fn process_next_outbox_job(&self) -> Result<Option<OutboxJob>, GatewayError> {
-        let Some((_guard, job)) = self.db.take_publication(self.mode).await? else {
+        self.process(false).await
+    }
+    pub async fn verify_existing(&self) -> Result<Option<OutboxJob>, GatewayError> {
+        self.process(true).await
+    }
+    async fn process(&self, existing: bool) -> Result<Option<OutboxJob>, GatewayError> {
+        let Some((_guard, job)) = self.db.take_delivery(self.mode, existing).await? else {
             return Ok(None);
         };
-        let result = self.deliver(&job).await;
+        let result = self.deliver(&job, existing).await;
         if let Err(e) = result {
-            let stop =
-                job.attempt_count >= job.max_attempts || matches!(e, GatewayError::Validation(_));
+            let stop = existing
+                || job.attempt_count >= job.max_attempts
+                || matches!(e, GatewayError::Validation(_));
             self.db
                 .mark_outbox_state(
                     job.outbox_id,
@@ -1452,7 +1471,7 @@ impl PublisherGateway {
             .await?)
     }
 
-    async fn deliver(&self, job: &OutboxJob) -> Result<(), GatewayError> {
+    async fn deliver(&self, job: &OutboxJob, existing: bool) -> Result<(), GatewayError> {
         let invalid = || GatewayError::Validation("Invalid approved publication".into());
         let pending = || GatewayError::SourceUnavailable("Publication verification pending".into());
         let payload: ShareableFactPayload =
@@ -1500,9 +1519,15 @@ impl PublisherGateway {
             m.datapack_id == shared_pack
                 && m.text == canonical
                 && !m.memory_id.is_empty()
-                && metadata_matches(m, &job.publication_id, &payload, &digest)
+                && (metadata_matches(m, &job.publication_id, &payload, &digest)
+                    || (m.promoted && m.metadata.is_null() && self.mode != RuntimeMode::Fixture))
         };
-        let belongs = |m: &&MemoryItem| m.metadata["publication_id"] == job.publication_id;
+        // Collective listings can omit private metadata. In that case only the
+        // persisted remote identity can bind an item to this reviewed publication.
+        let belongs = |m: &&MemoryItem| {
+            m.metadata["publication_id"] == job.publication_id
+                || job.remote_memory_id.as_ref() == Some(&m.memory_id)
+        };
         let start = Instant::now();
         let collective = self
             .meko
@@ -1548,16 +1573,19 @@ impl PublisherGateway {
             .save_outbox_progress(job.outbox_id, Some(&conv_id), Some(&remote_memory_id))
             .await?;
         let exact = |m: &MemoryItem| matches(m) && m.memory_id == remote_memory_id;
-        let stored = self
-            .meko
-            .memory_get_by_id(&shared_pack, &conv_id, &remote_memory_id)
-            .await
-            .map_err(provider_failure)?
-            .ok_or_else(pending)?;
-        if !exact(&stored) {
-            return Err(pending());
-        }
         if !collective.iter().any(|m| m.promoted && exact(m)) {
+            if existing {
+                return Err(pending());
+            }
+            let stored = self
+                .meko
+                .memory_get_by_id(&shared_pack, &conv_id, &remote_memory_id)
+                .await
+                .map_err(provider_failure)?
+                .ok_or_else(pending)?;
+            if !exact(&stored) {
+                return Err(pending());
+            }
             let res = self
                 .meko
                 .memory_promote(&shared_pack, &conv_id, vec![remote_memory_id.clone()])
@@ -1580,7 +1608,9 @@ impl PublisherGateway {
             .memory_get_all_paginated(&shared_pack, &conv_id, true)
             .await
             .map_err(provider_failure)?;
-        let mut records = list.iter().filter(belongs);
+        let mut records = list
+            .iter()
+            .filter(|m| belongs(m) || m.memory_id == remote_memory_id);
         if !records.next().is_some_and(|m| m.promoted && exact(m)) || records.next().is_some() {
             return Err(pending());
         }

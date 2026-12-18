@@ -129,27 +129,19 @@ async fn meko() -> Result<(), &'static str> {
                 p.datapack_name == format!("p101-{name}") && Some(&p.datapack_id) == mapped.as_ref()
             })
             .collect();
-        let [pack] = matches.as_slice() else {
+        let [_] = matches.as_slice() else {
             println!("{name} binding unverified");
             verified = false;
             continue;
         };
         println!("{name} binding matched");
-        if name == "shared-care" {
-            println!(
-                "Shared conversation search opt-out {}",
-                match pack.conversation_search_opt_out {
-                    Some(true) => "enabled",
-                    Some(false) => "disabled",
-                    None => "unknown",
-                }
-            );
-            verified &= pack.conversation_search_opt_out == Some(true);
-        }
+        // Inventory summaries can disagree with the individual pack endpoint.
+        // Only the connected verifier checks ownership and opt-out.
     }
     if !verified {
-        return Err("Bindings or opt-out pending");
+        return Err("Bindings pending");
     }
+    println!("Run scripts/connected.py verify --allow-provider to check grants and opt-out.");
     Ok(())
 }
 

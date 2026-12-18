@@ -1,6 +1,7 @@
 """Local, single-account connected demo. No cloud access in init, web or check."""
 import argparse
 import hashlib
+import getpass
 import json
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ def credentials(create=False):
         STATE.mkdir(parents=True, mode=0o700, exist_ok=True)
     require(STATE.is_dir() and STATE.stat().st_mode & 0o077 == 0, "Run init or fix connected directory permissions")
     result = {}
-    for name in (*DB_USERS, "session", *ROLES):
+    for name in (*DB_USERS, "session"):
         path = STATE / (name + ".key")
         if create and not path.exists():
             with path.open("x") as out:
@@ -43,11 +44,16 @@ def credentials(create=False):
     require(len(set(result.values())) == len(result), "Credentials must be distinct")
     demo = STATE / "demo-password.key"
     require(not demo.is_symlink(), "Unsafe demo password path")
-    if demo.exists():
-        require(demo.is_file() and demo.stat().st_mode & 0o077 == 0, "Demo password file must be private")
-        password = demo.read_text().strip()
-        require(0 < len(password.encode()) <= 128 and "\n" not in password, "Invalid demo password")
-        result["demo_password"] = password
+    if create and not demo.exists():
+        password = getpass.getpass("Choose the shared ChartLock demo password: ").strip()
+        require(0 < len(password.encode()) <= 128, "Invalid demo password")
+        with demo.open("x") as out:
+            out.write(password + "\n")
+    require(demo.exists(), "Run init to configure the shared password")
+    require(demo.is_file() and demo.stat().st_mode & 0o077 == 0, "Demo password file must be private")
+    password = demo.read_text().strip()
+    require(0 < len(password.encode()) <= 128 and "\n" not in password, "Invalid demo password")
+    result["demo_password"] = password
     return result
 
 
@@ -157,25 +163,16 @@ def db_port(name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["check", "verify", "init", "api", "publish", "web", "copy-key"])
-    parser.add_argument("role", nargs="?", choices=ROLES)
+    parser.add_argument("action", choices=["check", "verify", "init", "api", "publish", "recover", "web"])
     parser.add_argument("--allow-provider", action="store_true")
     args = parser.parse_args()
-    if args.action == "copy-key":
-        if not args.role:
-            parser.error("Choose clinical, pharmacy or billing")
-        # Only copy an existing demo login. Never print it or put it in argv.
-        keys = credentials()
-        key = keys.get("demo_password", keys[args.role])
-        subprocess.run(["/usr/bin/pbcopy"], input=key.encode(), check=True, env=LOCAL)
-        print(f"Copied the {args.role} sign-in key. Clear the clipboard after signing in.")
-        return
-    if args.role:
-        parser.error("A role is only used with copy-key")
+    recover = args.action == "recover"
+    if recover:
+        args.action = "publish"
     if args.action == "web":
         os.chdir(ROOT / "web")
-        os.execvpe("node", ["node", "node_modules/next/dist/bin/next", "dev", "--hostname", "127.0.0.1", "--port", "13001"],
-                   dict(LOCAL, NEXT_TELEMETRY_DISABLED="1", NEXT_PUBLIC_API_BASE_URL="http://127.0.0.1:18081"))
+        os.execvpe("node", ["node", "node_modules/next/dist/bin/next", "start", "--hostname", "127.0.0.1", "--port", "13001"],
+                   dict(LOCAL, NEXT_TELEMETRY_DISABLED="1", CHARTLOCK_WEB_BUILD="connected", NEXT_PUBLIC_API_BASE_URL="http://127.0.0.1:18081"))
     cfg = provider_config()
     if args.action in ("check", "api", "publish", "verify"):
         require(cfg.get("MEKO_API_KEY"), "Missing MEKO_API_KEY")
@@ -199,9 +196,15 @@ def main():
     else:
         port = db_port(PG)
         command = [BIN / "chartlock-publisher", "--once"] if args.action == "publish" else [BIN / "chartlock-api"]
-    subprocess.run(command, env=process_env(keys, cfg, port, args.action), check=True, cwd=ROOT)
+    if recover:
+        command.append("--verify-existing")
+    env = process_env(keys, cfg, port, args.action)
+    if args.action == "api":
+        require("demo_password" in keys, "Run init to set the shared demo password")
+        os.execve(command[0], command, env)
+    subprocess.run(command, env=env, check=True, cwd=ROOT)
     if args.action == "init":
-        print("Local database initialized. Individual sign-in keys are in .local-state/connected/{clinical,pharmacy,billing}.key")
+        print("Local database initialized. Shared password configured.")
 
 
 if __name__ == "__main__":

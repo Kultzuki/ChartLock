@@ -97,7 +97,7 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   // Back to Clinical -> Save cited handoff for v1
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await expect(page.getByRole("button", { name: "Save handoff note" })).toBeEnabled();
   await page.getByRole("button", { name: "Save handoff note" }).click();
@@ -223,7 +223,7 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   // Step 6: Clinical prepares revised handoff + inspects Historical Replay of outdated clinical handoff
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await expect(
     page.getByRole("heading", { name: "Pharmacy can no longer use the earlier report" })
@@ -289,7 +289,7 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   // Step 8: Tablet (1024px) and Mobile (390px) responsive checks on Clinical What changed?
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await expect(whatChangedRegion).toBeVisible();
 
@@ -386,7 +386,7 @@ test("Phase 2 repair browser regressions: empty What changed?, out-of-order repl
   // Switch back to Clinical BEFORE the slow Pharmacy request resolves
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible();
 
@@ -407,7 +407,7 @@ test("Phase 2 repair browser regressions: empty What changed?, out-of-order repl
 
   await page
     .getByRole("navigation", { name: "View demo as" })
-    .getByRole("button", { name: "Clinical" })
+    .getByRole("button", { name: "Doctor" })
     .click();
   await page.getByRole("button", { name: "Save handoff note" }).click();
   await expect(page.getByText("Handoff saved and verified")).toBeVisible();

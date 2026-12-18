@@ -858,7 +858,7 @@ async fn main() -> anyhow::Result<()> {
         .unwrap()
         .to_path_buf();
     let (mut cfg, store) = if AppConfig::from_env().mode == RuntimeMode::Fixture {
-        chartlock_db::local_config(&workspace_root, false)?
+        chartlock_db::local_config(&workspace_root)?
     } else {
         (AppConfig::from_env(), PathBuf::new())
     };
@@ -941,7 +941,8 @@ async fn main() -> anyhow::Result<()> {
                     Arc::new(GeminiClient::new(gemini_key, resolved_llm.model)?)
                 }
             };
-            let meko: Arc<dyn MekoAdapter> = Arc::new(LiveMekoAdapter::connected(&cfg).await?);
+            let meko: Arc<dyn MekoAdapter> =
+                Arc::new(LiveMekoAdapter::metered(&cfg, Some(db.clone())).await?);
             (llm, meko)
         }
     };

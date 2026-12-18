@@ -42,3 +42,8 @@ docs/*
 !docs/assets/**
 !docs/phase-6-eval/
 !docs/phase-6-eval/**
+
+!docs/assistant-v1.1.md
+!docs/phase-5-review/
+!docs/phase-5-review/*.py
+!docs/connected-verification.md

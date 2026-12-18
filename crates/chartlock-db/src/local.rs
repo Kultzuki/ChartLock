@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub fn local_config(root: &Path, require_test: bool) -> Result<(AppConfig, PathBuf)> {
+pub fn local_config(root: &Path) -> Result<(AppConfig, PathBuf)> {
     let mut cfg = AppConfig::from_env();
     ensure!(
         cfg.mode == RuntimeMode::Fixture
@@ -19,17 +19,9 @@ pub fn local_config(root: &Path, require_test: bool) -> Result<(AppConfig, PathB
             ensure!(port >= 10240 && port != 55433, "invalid test port");
             (format!("chartlock_test_{id}"), port, id.to_string())
         }
-        Err(_) => {
-            ensure!(
-                !require_test && std::env::var_os("CHARTLOCK_TEST_PORT").is_none(),
-                "use scripts/test-local.sh"
-            );
-            (
-                "chartlock_fixture".into(),
-                55433,
-                "chartlock_local_dev_pw".into(),
-            )
-        }
+        Err(_) => anyhow::bail!(
+            "Use scripts/dev-up.sh --allow-provider for the demo or scripts/test-local.sh for tests"
+        ),
     };
     let target = format!("127.0.0.1:{port}/{name}");
     cfg.migration_database_url = format!("postgres://chartlock_admin:{password}@{target}");
@@ -61,8 +53,7 @@ pub async fn check_target(pool: &PgPool, mode: RuntimeMode) -> Result<()> {
             let test = name
                 .strip_prefix("chartlock_test_")
                 .is_some_and(|s| s.len() == 32 && Uuid::parse_str(s).is_ok());
-            (test && opts.get_port() >= 10240 && opts.get_port() != 55433)
-                || (name == "chartlock_fixture" && opts.get_port() == 55433)
+            test && opts.get_port() >= 10240 && opts.get_port() != 55433
         }
         RuntimeMode::Integration => name == "chartlock_integration",
         RuntimeMode::Live => name == "chartlock_live",
@@ -81,7 +72,7 @@ pub async fn check_target(pool: &PgPool, mode: RuntimeMode) -> Result<()> {
 /// Each test owns a new database inside the disposable test container.
 /// Serialize migrations across databases because roles are cluster-wide.
 pub async fn test_database(root: &Path) -> Result<(AppConfig, PgPool)> {
-    let (mut cfg, _) = local_config(root, true)?;
+    let (mut cfg, _) = local_config(root)?;
     let control = PgPool::connect(&cfg.migration_database_url).await?;
     check_target(&control, RuntimeMode::Fixture).await?;
     let mut guard = control.acquire().await?;

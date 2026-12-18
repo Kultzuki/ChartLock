@@ -22,7 +22,7 @@ async fn main() -> anyhow::Result<()> {
         .unwrap()
         .to_path_buf();
     let (cfg, store) = if AppConfig::from_env().mode == RuntimeMode::Fixture {
-        chartlock_db::local_config(&workspace_root, false)?
+        chartlock_db::local_config(&workspace_root)?
     } else {
         anyhow::ensure!(run_once, "Connected publisher requires --once");
         (AppConfig::from_env(), PathBuf::new())
@@ -49,7 +49,7 @@ async fn main() -> anyhow::Result<()> {
         RuntimeMode::Integration | RuntimeMode::Live => {
             chartlock_db::check_connected_role(&db.pool, cfg.mode, "chartlock_publisher").await?;
             chartlock_db::verify_connected_bindings(&db.pool, &cfg).await?;
-            Arc::new(LiveMekoAdapter::connected(&cfg).await?)
+            Arc::new(LiveMekoAdapter::metered(&cfg, Some(db.clone())).await?)
         }
     };
 
@@ -60,6 +60,18 @@ async fn main() -> anyhow::Result<()> {
         run_once
     );
 
+    if std::env::args().any(|a| a == "--verify-existing") {
+        anyhow::ensure!(
+            run_once && cfg.mode != RuntimeMode::Fixture,
+            "connected verification only"
+        );
+        anyhow::ensure!(
+            publisher.verify_existing().await?.is_some(),
+            "No eligible failed delivery with a saved memory ID"
+        );
+        tracing::info!("Existing collective record verified without provider writes");
+        return Ok(());
+    }
     loop {
         match publisher.process_next_outbox_job().await {
             Ok(Some(job)) => {

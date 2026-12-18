@@ -55,7 +55,7 @@ function sourceLayerBadge(entry: TimelineEntry) {
       };
     case "meko_cloud":
       return {
-        label: "Verified in Meko’s online log",
+        label: "Meko conversation reference",
         classes: "bg-[#EDF7F1] text-[#1F6E4A] ring-1 ring-[#B9DFC8]",
         icon: ShieldCheck,
       };

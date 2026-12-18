@@ -1092,10 +1092,10 @@ pub async fn pharmacy_reconcile_impl(
 
     // Capture the active published version snapshot at retrieval time so we can detect
     // any in-flight publication or supersession before commit.
-    let captured_max_published_version = db
+    let active = db
         .get_active_published_fact(patient_id, mode, "pharmacy")
-        .await?
-        .map(|(f, _)| f.version);
+        .await?;
+    let captured_max_published_version = active.as_ref().map(|(f, _)| f.version);
 
     let shared_pack = db
         .resolve_pack_uuid(patient_id, PackDomain::SharedCare, mode)
@@ -1168,7 +1168,15 @@ pub async fn pharmacy_reconcile_impl(
         if !item.promoted || item.datapack_id != shared_pack || item.memory_id.is_empty() {
             continue;
         }
-        let Some(publication) = item.metadata["publication_id"].as_str() else {
+        let omitted = mode != RuntimeMode::Fixture && item.metadata.is_null();
+        let Some(publication) = (if omitted {
+            active
+                .as_ref()
+                .filter(|(_, o)| o.remote_memory_id.as_ref() == Some(&item.memory_id))
+                .map(|(_, o)| o.publication_id.as_str())
+        } else {
+            item.metadata["publication_id"].as_str()
+        }) else {
             continue;
         };
         let Ok(payload) = serde_json::from_str::<ShareableFactPayload>(&item.text) else {
@@ -1177,7 +1185,7 @@ pub async fn pharmacy_reconcile_impl(
         let digest = sha256_hex(item.text.as_bytes());
         if payload.patient_id == patient_id
             && payload.canonical_json().ok().as_ref() == Some(&item.text)
-            && metadata_matches(&item, publication, &payload, &digest)
+            && (omitted || metadata_matches(&item, publication, &payload, &digest))
             && db
                 .verify_active_published_fact_index(
                     patient_id,

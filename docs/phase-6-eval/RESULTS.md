@@ -2,7 +2,7 @@
 
 - **Run ID**: `p6-recheck-20261216` | **Mode**: `fixture` | **External API calls**: `0` | **Credits spent**: `0`
 - **Pinned model (preflight-only connected harness)**: `deepseek-ai/DeepSeek-V4.1-Flash-1017` via `nebius` (`connected_execution_status: preflight_only_requires_separate_authorization`)
-- **Label & approval isolation**: `chartlock-eval` read ONLY model-input JSONL files (`label_files_read_by_evaluator: false`), verified canonical payload SHA-256 bindings before reconstructing any shared fact, and verified real Meko collective retrieval (including mixed v1+v2 packs).
+- **Label & approval isolation**: `chartlock-eval` read ONLY model-input JSONL files (`label_files_read_by_evaluator: false`), verified canonical payload SHA-256 bindings before reconstructing any shared fact, and verified simulated collective retrieval (including mixed v1+v2 packs).
 - **Honesty disclosure**: All measurements below are **offline deterministic fixture runs** (`llm_calls = 0`). `held_out_v2` was previously scored in Phase 5; this repaired run is labeled a **regression verification rerun**, not a fresh untouched holdout. Live provider tokens, live LLM latency, and native Meko Observe traces remain unavailable until separately authorized connected execution.
 
 ## 1. Frozen 50-Case Acceptance Coverage (Relevant Measured Denominators)
