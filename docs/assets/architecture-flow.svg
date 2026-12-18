@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 380" width="1120" height="380" role="img" aria-label="ChartLock Governed Context &amp; Correction Flow">
+  <defs>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#14533C"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#B91C1C"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="380" rx="18" fill="#F7F8F5" stroke="#DDE3E0"/>
+  <text x="36" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#1E2924">How ChartLock Governs Patient Context Across Teams</text>
+  <text x="36" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="#53625A">Every read, approval, publication, denial, and signed correction is enforced by the trusted Rust gateway + PostgreSQL RLS + Meko.</text>
+
+  <!-- Step 1: Doctor -->
+  <g transform="translate(36, 92)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="230" height="142" rx="14" fill="#FFFFFF" stroke="#B9DFC8" stroke-width="1.5"/>
+    <rect width="230" height="34" rx="14" fill="#EBF4F0"/>
+    <text x="16" y="22" font-size="12.5" font-weight="700" fill="#14533C">1. Doctor · Clinical Pack</text>
+    <text x="16" y="58" font-size="13" font-weight="700" fill="#1E2924">Compare &amp; Approve Exact Fact</text>
+    <text x="16" y="79" font-size="12" fill="#53625A">• Sees conflicting dated notes</text>
+    <text x="16" y="98" font-size="12" fill="#53625A">• Private narrative stays sealed</text>
+    <text x="16" y="117" font-size="12" fill="#14533C" font-weight="600">• Approves exact SHA-256 JSON</text>
+  </g>
+
+  <!-- Animated connector 1 -> 2 -->
+  <line x1="266" y1="163" x2="314" y2="163" stroke="#14533C" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrow-teal)">
+    <animate attributeName="stroke-dashoffset" from="18" to="0" dur="1.2s" repeatCount="indefinite"/>
+  </line>
+
+  <!-- Step 2: Separate Publisher Worker -->
+  <g transform="translate(318, 92)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="230" height="142" rx="14" fill="#FFFFFF" stroke="#99D9D6" stroke-width="1.5"/>
+    <rect width="230" height="34" rx="14" fill="#E6F6F5"/>
+    <text x="16" y="22" font-size="12.5" font-weight="700" fill="#0D6E6B">2. Publisher Worker</text>
+    <text x="16" y="58" font-size="13" font-weight="700" fill="#1E2924">Durable Outbox → Meko</text>
+    <text x="16" y="79" font-size="12" fill="#53625A">• Reads verified PG outbox row</text>
+    <text x="16" y="98" font-size="12" fill="#53625A">• memory_add → memory_promote</text>
+    <text x="16" y="117" font-size="12" fill="#0D6E6B" font-weight="600">• Verifies collective read-back</text>
+  </g>
+
+  <!-- Animated connector 2 -> 3 -->
+  <line x1="548" y1="163" x2="596" y2="163" stroke="#14533C" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrow-teal)">
+    <animate attributeName="stroke-dashoffset" from="18" to="0" dur="1.2s" repeatCount="indefinite"/>
+  </line>
+
+  <!-- Step 3: Meko Shared Care -->
+  <g transform="translate(600, 92)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="224" height="142" rx="14" fill="#0D4F56"/>
+    <text x="16" y="28" font-size="12" font-weight="700" fill="#5EEAD4" letter-spacing="0.4">3. MEKO SHARED CARE</text>
+    <text x="16" y="56" font-size="14" font-weight="700" fill="#FFFFFF">4 Packs Per Patient</text>
+    <text x="16" y="79" font-size="12" fill="#CCFBF1">• clinical · pharmacy · billing</text>
+    <text x="16" y="98" font-size="12" fill="#CCFBF1">• shared_care (opt-out = true)</text>
+    <text x="16" y="120" font-size="11.5" fill="#99F6E4">P-101 &amp; P-102 strictly isolated</text>
+  </g>
+
+  <!-- Animated connector 3 -> 4 -->
+  <line x1="824" y1="163" x2="872" y2="163" stroke="#14533C" stroke-width="2.2" stroke-dasharray="5 4" marker-end="url(#arrow-teal)">
+    <animate attributeName="stroke-dashoffset" from="18" to="0" dur="1.2s" repeatCount="indefinite"/>
+  </line>
+
+  <!-- Step 4: Pharmacy -->
+  <g transform="translate(876, 92)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="208" height="142" rx="14" fill="#FFFFFF" stroke="#ECD49E" stroke-width="1.5"/>
+    <rect width="208" height="34" rx="14" fill="#FDF8EC"/>
+    <text x="16" y="22" font-size="12.5" font-weight="700" fill="#9A5B13">4. Fresh Pharmacy</text>
+    <text x="16" y="58" font-size="13" font-weight="700" fill="#1E2924">Review Required Alert</text>
+    <text x="16" y="79" font-size="12" fill="#53625A">• Before share: Unresolved</text>
+    <text x="16" y="98" font-size="12" fill="#53625A">• After share: Verified hit</text>
+    <text x="16" y="117" font-size="12" fill="#9A5B13" font-weight="600">• Raw clinical notes blocked</text>
+  </g>
+
+  <!-- Bottom Row: Billing Isolation & Signed Correction -->
+  <g transform="translate(36, 256)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="512" height="96" rx="12" fill="#FEF2F2" stroke="#FECACA"/>
+    <text x="18" y="28" font-size="13.5" font-weight="700" fill="#991B1B">Billing Boundary · Blocked Before Retrieval (HTTP 403)</text>
+    <text x="18" y="50" font-size="12.5" fill="#7F1D1D">Claim CLM-101-8842 works cleanly (200 OK). Any request for clinical notes, shared-care</text>
+    <text x="18" y="69" font-size="12.5" fill="#7F1D1D">memory, or clinical streams is denied at the Rust gateway — 0 clinical reads, 0 Meko calls.</text>
+  </g>
+
+  <g transform="translate(572, 256)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="512" height="96" rx="12" fill="#EDF7F1" stroke="#B9DFC8"/>
+    <text x="18" y="28" font-size="13.5" font-weight="700" fill="#14533C">Signed Correction · Atomic Invalidation &amp; Historical Replay</text>
+    <text x="18" y="50" font-size="12.5" fill="#28483E">Approving a v2 withdrawal immediately blocks v1, marks dependent Pharmacy alerts &amp;</text>
+    <text x="18" y="69" font-size="12.5" fill="#28483E">Doctor handoffs outdated (2/2), and preserves past decisions for SHA-256 replay.</text>
+  </g>
+</svg>

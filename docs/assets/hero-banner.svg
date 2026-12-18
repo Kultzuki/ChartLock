@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="ChartLock — Patient Context, Governed">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B3B3E"/>
+      <stop offset="55%" stop-color="#14533C"/>
+      <stop offset="100%" stop-color="#0D4F56"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#28B7B2"/>
+      <stop offset="100%" stop-color="#5EEAD4"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="320" rx="20" fill="url(#bg)"/>
+  <!-- Subtle geometric facets -->
+  <polygon points="820,0 1200,0 1200,320 680,320" fill="#FFFFFF" fill-opacity="0.04"/>
+  <circle cx="1040" cy="160" r="140" fill="#28B7B2" fill-opacity="0.08"/>
+  <circle cx="1040" cy="160" r="95" fill="none" stroke="#5EEAD4" stroke-opacity="0.2" stroke-width="1.5" stroke-dasharray="6 6">
+    <animateTransform attributeName="transform" type="rotate" from="0 1040 160" to="360 1040 160" dur="36s" repeatCount="indefinite"/>
+  </circle>
+
+  <!-- Left Shield Emblem -->
+  <g transform="translate(64, 72)">
+    <rect width="54" height="54" rx="14" fill="#28B7B2" fill-opacity="0.2" stroke="#5EEAD4" stroke-opacity="0.45"/>
+    <path d="M27 11 L41 16.5 V28 C41 36.5 34.8 42.8 27 46 C19.2 42.8 13 36.5 13 28 V16.5 Z" fill="url(#accent)"/>
+    <path d="M21.5 28.5 L25.5 32.5 L33.5 23.5" fill="none" stroke="#0B3B3E" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Title & Tagline -->
+  <text x="136" y="109" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="42" font-weight="800" fill="#FFFFFF" letter-spacing="-0.8">ChartLock</text>
+  <rect x="366" y="81" width="232" height="28" rx="14" fill="#28B7B2" fill-opacity="0.22" stroke="#5EEAD4" stroke-opacity="0.4"/>
+  <text x="482" y="100" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#99F6E4" letter-spacing="0.4">CONTEXTCON CHALLENGE 06</text>
+
+  <text x="64" y="164" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="500" fill="#E2F4F2">Patient Context, Governed — Powered by Meko</text>
+  <text x="64" y="198" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15.5" fill="#A7D7D2">Share the exact clinician-approved finding with Pharmacy, keep private notes sealed,</text>
+  <text x="64" y="220" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="15.5" fill="#A7D7D2">block Billing before retrieval, and automatically invalidate outdated work on correction.</text>
+
+  <!-- Bottom Pill Badges -->
+  <g transform="translate(64, 248)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600">
+    <rect x="0" y="0" width="166" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.12"/>
+    <circle cx="18" cy="16" r="4.5" fill="#4ADE80">
+      <animate attributeName="opacity" values="1;0.35;1" dur="2.2s" repeatCount="indefinite"/>
+    </circle>
+    <text x="32" y="20.5" fill="#FFFFFF">48/48 Safety Checks</text>
+
+    <rect x="180" y="0" width="170" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.12"/>
+    <text x="265" y="20.5" text-anchor="middle" fill="#99F6E4">0/17 Data Exposures</text>
+
+    <rect x="364" y="0" width="196" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.12"/>
+    <text x="462" y="20.5" text-anchor="middle" fill="#E2F4F2">46.48% Smaller Context</text>
+
+    <rect x="574" y="0" width="168" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.12"/>
+    <text x="658" y="20.5" text-anchor="middle" fill="#FDE68A">100% Synthetic Data</text>
+  </g>
+
+  <!-- Right Role-Isolation Mini Diagram -->
+  <g transform="translate(918, 56)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect x="0" y="0" width="224" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.12" stroke="#5EEAD4" stroke-opacity="0.35"/>
+    <circle cx="24" cy="29" r="9" fill="#28B7B2"/>
+    <text x="44" y="25" font-size="13" font-weight="700" fill="#FFFFFF">Doctor · Clinical Pack</text>
+    <text x="44" y="43" font-size="11" fill="#A7D7D2">Approves exact SHA-256 summary</text>
+
+    <line x1="112" y1="58" x2="112" y2="76" stroke="#5EEAD4" stroke-width="2" stroke-dasharray="3 3">
+      <animate attributeName="stroke-dashoffset" from="12" to="0" dur="1.4s" repeatCount="indefinite"/>
+    </line>
+
+    <rect x="0" y="76" width="224" height="58" rx="12" fill="#FFFFFF" fill-opacity="0.12" stroke="#4ADE80" stroke-opacity="0.45"/>
+    <circle cx="24" cy="105" r="9" fill="#4ADE80"/>
+    <text x="44" y="101" font-size="13" font-weight="700" fill="#FFFFFF">Pharmacy · Shared Care</text>
+    <text x="44" y="119" font-size="11" fill="#BBF7D0">Reads verified fact · Raw notes locked</text>
+
+    <rect x="0" y="152" width="224" height="58" rx="12" fill="#7F1D1D" fill-opacity="0.35" stroke="#FCA5A5" stroke-opacity="0.45"/>
+    <circle cx="24" cy="181" r="9" fill="#F87171"/>
+    <text x="44" y="177" font-size="13" font-weight="700" fill="#FFFFFF">Billing · Claim Only</text>
+    <text x="44" y="195" font-size="11" fill="#FECACA">Clinical notes blocked (403 · 0 reads)</text>
+  </g>
+</svg>

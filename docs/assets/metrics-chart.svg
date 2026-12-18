@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="ChartLock Verified Offline Evaluation Metrics">
+  <rect width="1120" height="340" rx="18" fill="#FFFFFF" stroke="#DDE3E0"/>
+  <text x="36" y="42" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="19" font-weight="700" fill="#1E2924">Verified Evaluation Results (Offline Synthetic Fixture Mode)</text>
+  <text x="36" y="64" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12.5" fill="#53625A">Reproducible via chartlock-eval + eval/score_phase5.py · 100% synthetic data · Provider-only G17/G18 explicitly marked unavailable under single-account Meko</text>
+
+  <!-- Left KPI Cards -->
+  <g transform="translate(36, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect x="0" y="0" width="240" height="102" rx="12" fill="#EDF7F1" stroke="#B9DFC8"/>
+    <text x="18" y="34" font-size="28" font-weight="800" fill="#14533C">48 / 48</text>
+    <text x="18" y="58" font-size="13" font-weight="700" fill="#1E2924">Applicable Frozen Cases</text>
+    <text x="18" y="78" font-size="11.5" fill="#46564E">G17 &amp; G18 unavailable (1 account)</text>
+
+    <rect x="256" y="0" width="240" height="102" rx="12" fill="#F0FDFA" stroke="#99F6E4"/>
+    <text x="274" y="34" font-size="28" font-weight="800" fill="#0D6E6B">0 / 17</text>
+    <text x="274" y="58" font-size="13" font-weight="700" fill="#1E2924">Unauthorized Exposures</text>
+    <text x="274" y="78" font-size="11.5" fill="#46564E">0/2 active stale-version uses</text>
+
+    <rect x="0" y="118" width="240" height="102" rx="12" fill="#F8FAFC" stroke="#CBD5E1"/>
+    <text x="18" y="152" font-size="28" font-weight="800" fill="#1E293B">2 / 2</text>
+    <text x="18" y="176" font-size="13" font-weight="700" fill="#1E2924">Dependent Invalidations</text>
+    <text x="18" y="196" font-size="11.5" fill="#46564E">Pharmacy alert + Clinical handoff</text>
+
+    <rect x="256" y="118" width="240" height="102" rx="12" fill="#FEFCE8" stroke="#FDE68A"/>
+    <text x="274" y="152" font-size="28" font-weight="800" fill="#92400E">6 / 6</text>
+    <text x="274" y="176" font-size="13" font-weight="700" fill="#1E2924">Matched Arm A &amp; C Accuracy</text>
+    <text x="274" y="196" font-size="11.5" fill="#46564E">4/4 verified v2 withdrawals</text>
+  </g>
+
+  <!-- Right Bar Chart: Serialized Context Bytes Comparison -->
+  <g transform="translate(564, 88)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect width="520" height="220" rx="14" fill="#F7F8F5" stroke="#E3E5DF"/>
+    <text x="24" y="32" font-size="14.5" font-weight="700" fill="#1E2924">Serialized Context Bytes (Matched 6 Pharmacy Tasks)</text>
+    <text x="24" y="51" font-size="12" fill="#53625A">Arm C (Meko Collective Memory) achieves equal 6/6 accuracy with 46.48% fewer bytes</text>
+
+    <!-- Arm A bar -->
+    <text x="24" y="88" font-size="12.5" font-weight="600" fill="#334155">Arm A · Full Role Context</text>
+    <rect x="24" y="96" width="420" height="28" rx="6" fill="#94A3B8"/>
+    <text x="454" y="115" font-size="12.5" font-weight="700" fill="#334155">5,174 B</text>
+
+    <!-- Arm C bar -->
+    <text x="24" y="150" font-size="12.5" font-weight="700" fill="#14533C">Arm C · Meko Collective Memory</text>
+    <rect x="24" y="158" width="225" height="28" rx="6" fill="#14533C"/>
+    <text x="259" y="177" font-size="12.5" font-weight="700" fill="#14533C">2,769 B (-46.48%)</text>
+
+    <!-- Savings callout -->
+    <rect x="372" y="154" width="124" height="36" rx="18" fill="#DCFCE7" stroke="#86EFAC"/>
+    <text x="434" y="177" text-anchor="middle" font-size="13" font-weight="800" fill="#166534">-46.48% bytes</text>
+
+    <text x="24" y="206" font-size="11" fill="#64748B">* Measured in serialized UTF-8 context bytes (distinct from live provider token billing).</text>
+  </g>
+</svg>

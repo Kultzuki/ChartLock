@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/hero-banner.svg" alt="ChartLock — Patient Context, Governed (Powered by Meko)" width="100%" />
+</p>
+
 # ChartLock
 
 **A hospital team needs to share one piece of a patient's story. What happens if that piece turns out to be wrong?**
@@ -69,6 +73,23 @@ An authorized reviewer opens **What changed?** They can follow the original note
 | Access comparison | Can each team do its job while private material stays out of its view? Only an authorized demonstrator can compare sessions. |
 | Decision timeline | Why did this alert appear, who approved the information, and what changed later? |
 
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/screen-care-workspace.png" alt="ChartLock Care Workspace — Bounded Disclosure Preview" /><br/>
+      <sub><b>1. Care Workspace</b> · Conflicting notes &amp; exact privacy preview</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/screen-access-comparison.png" alt="ChartLock Access Comparison — Role Isolation" /><br/>
+      <sub><b>2. Access Comparison</b> · Allowed work vs. blocked requests (0 reads)</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/screen-decision-timeline.png" alt="ChartLock Decision Timeline — Full Audit Trail" /><br/>
+      <sub><b>3. Decision Timeline</b> · Step-by-step audit &amp; historical replay</sub>
+    </td>
+  </tr>
+</table>
+
 ## What each part does behind the scenes
 
 An **agent** is an AI assistant with a specific job and a limited set of actions. Three assistants can use the same AI model while receiving different information. The people using the app remain responsible for review.
@@ -95,6 +116,10 @@ An **agent** is an AI assistant with a specific job and a limited set of actions
 - **Learning** here means a later session can use newly approved information. We can repeat a previously unsuccessful search and see whether it improved. The underlying AI model does not need to be retrained.
 
 ## Architecture & data boundaries
+
+<p align="center">
+  <img src="docs/assets/architecture-flow.svg" alt="ChartLock Governed Context &amp; Correction Flow" width="100%" />
+</p>
 
 ```mermaid
 flowchart LR
@@ -126,6 +151,10 @@ flowchart LR
 
 ## Verified evidence & honest boundaries
 
+<p align="center">
+  <img src="docs/assets/metrics-chart.svg" alt="ChartLock Verified Offline Evaluation Metrics" width="100%" />
+</p>
+
 All evidence is labeled strictly by execution mode:
 
 | Evidence mode | What is verified | Exact report / artifact path |
@@ -133,7 +162,7 @@ All evidence is labeled strictly by execution mode:
 | **Offline fixture & local PostgreSQL** (`CHARTLOCK_MODE=fixture`, `llm_calls=0`) | **48/48** applicable frozen acceptance cases pass (`G17`, `G18` unavailable under one Meko account); **0/17** unauthorized exposures (`G12` omitted as policy-escalation check); **0/2** active stale-version uses (`L07`/`L08`; `L10` omitted as historical replay); **2/2** recursive dependent invalidations (`L07`); **24/24** measured local DB/Gateway audit traces (`G12`, `L09` explicitly unmeasured). | [docs/phase-6-eval/RESULTS.md](docs/phase-6-eval/RESULTS.md), [docs/phase-6-eval/metrics_summary.json](docs/phase-6-eval/metrics_summary.json) |
 | **Offline fixture matched A/B/C** (6 eligible Pharmacy tasks, order counted once per arm) | Arm A vs C agreement **6/6**, Arm A correctness **6/6**, Arm C correctness **6/6**, serialized UTF-8 context bytes **5,174 → 2,769** (**46.48%** reduction — distinct from provider tokens), **4/4** verified `C_after_correction` withdrawal trials in mixed v1+v2 packs, **0** failed reads. | [docs/phase-6-eval/matched_abc_comparison.jsonl](docs/phase-6-eval/matched_abc_comparison.jsonl) |
 | **Offline synthetic cohorts** (`dataset/out/`, Synthea JAR `pending_local_jar`) | `dev` **22/22**, `held_out_v2` **16/16** (labeled regression rerun — previously scored in Phase 5), legacy `matched_regression_v1` **19/19** scored (3 unverifiable legacy approval rows excluded). Labels are isolated from model inputs. | [dataset/out/manifest.json](dataset/out/manifest.json) |
-| **Recorded walkthrough & UI screenshots** (local fixture replay) | 4m30s timed narration script, SRT captions, and clean synthetic-only screenshots across 1440px, 1024px, and 390px viewports. | [docs/phase-6-assets/WALKTHROUGH-4M30S.md](docs/phase-6-assets/WALKTHROUGH-4M30S.md), [docs/phase-6-assets/captions.srt](docs/phase-6-assets/captions.srt), [docs/phase-6-assets/screenshots](docs/phase-6-assets/screenshots) |
+| **Visual & walkthrough assets** | Animated architecture/metrics infographics and verified synthetic UI screenshots across all 3 screens. | [docs/assets](docs/assets) |
 | **Connected benchmark CLI** (`--mode connected`) | **Preflight-only** pending explicit live authorization. One earlier Phase 2 P-101 extraction diagnostic validated JSON response parsing locally; that diagnostic alone proves neither a connected multi-agent workflow nor native Meko Observe cloud tracing. | `chartlock-eval --mode connected` (refuses without `--authorize-live` and quota check) |
 
 ### Explicit limitations & disclosures
@@ -221,4 +250,4 @@ cargo clippy --workspace --offline --all-targets -- -D warnings
 - **`Refusing to overwrite existing full report` from `chartlock-eval`:** By design, `chartlock-eval` refuses to clobber any directory containing an existing `is_full_report: true` report (including `docs/phase-5-repair` and `docs/phase-6-eval`). Always pass a fresh `--out /tmp/...` directory.
 - **Docker port conflicts:** `./scripts/test-local.sh` binds an ephemeral local Postgres port (`127.0.0.1::5432`) and uses `127.0.0.1:18080` (API) and `127.0.0.1:13000` (Next.js) so it does not collide with `./scripts/dev-up.sh` (`8080` / `3000`).
 
-**For contributors** — [Implementation handoff](AGENTS.md) · [Visual design system](DESIGN.md) · [Evaluation cases](evaluation-cases.jsonl) · [Phase 6 evaluation report](docs/phase-6-eval/RESULTS.md)
+**For contributors** — [System design (v1.0)](ChartLock-design-review.md) · [Visual design system](DESIGN.md) · [Evaluation cases](evaluation-cases.jsonl) · [Phase 6 evaluation report](docs/phase-6-eval/RESULTS.md)

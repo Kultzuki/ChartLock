@@ -39,5 +39,7 @@ __pycache__/
 !/ChartLock-design-review.md
 !/DESIGN.md
 docs/*
+!docs/assets/
+!docs/assets/**
 !docs/phase-6-eval/
 !docs/phase-6-eval/**
