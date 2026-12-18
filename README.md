@@ -250,4 +250,4 @@ cargo clippy --workspace --offline --all-targets -- -D warnings
 - **`Refusing to overwrite existing full report` from `chartlock-eval`:** By design, `chartlock-eval` refuses to clobber any directory containing an existing `is_full_report: true` report (including `docs/phase-5-repair` and `docs/phase-6-eval`). Always pass a fresh `--out /tmp/...` directory.
 - **Docker port conflicts:** `./scripts/test-local.sh` binds an ephemeral local Postgres port (`127.0.0.1::5432`) and uses `127.0.0.1:18080` (API) and `127.0.0.1:13000` (Next.js) so it does not collide with `./scripts/dev-up.sh` (`8080` / `3000`).
 
-**For contributors** — [System design (v1.0)](ChartLock-design-review.md) · [Visual design system](DESIGN.md) · [Evaluation cases](evaluation-cases.jsonl) · [Phase 6 evaluation report](docs/phase-6-eval/RESULTS.md)
+**For contributors** — [Visual design system](DESIGN.md) · [Evaluation cases](evaluation-cases.jsonl) · [Phase 6 evaluation report](docs/phase-6-eval/RESULTS.md)

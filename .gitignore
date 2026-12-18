@@ -36,7 +36,6 @@ __pycache__/
 .impeccable/
 /*.md
 !/README.md
-!/ChartLock-design-review.md
 !/DESIGN.md
 docs/*
 !docs/assets/
