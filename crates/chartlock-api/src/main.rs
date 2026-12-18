@@ -1,3 +1,4 @@
+mod connected_auth;
 use axum::{
     Router,
     extract::{Path, Query, State},
@@ -10,13 +11,13 @@ use axum::{
 };
 use chartlock_core::{
     AppConfig, AuthenticatedPrincipal, LlmProvider, ProgressEvent, Role, RuntimeMode,
-    load_env_files,
 };
 use chartlock_db::{DbRepo, seed_p101_fixture};
 use chartlock_gateway::{BillingGateway, ClinicalGateway, GatewayError, PharmacyGateway};
 use chartlock_llm::{FixtureLlmClient, GeminiClient, LlmClient, NebiusClient};
 use chartlock_meko::{FixtureMekoAdapter, LiveMekoAdapter, MekoAdapter};
 use chrono::Utc;
+use connected_auth::ConnectedAuth;
 use futures::stream::Stream;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::PgPoolOptions;
@@ -32,6 +33,7 @@ const SESSION_COOKIE_NAME: &str = "chartlock_session";
 
 #[derive(Clone)]
 struct AppState {
+    connected_auth: Option<ConnectedAuth>,
     cfg: AppConfig,
     fixtures_root: PathBuf,
     db: DbRepo,
@@ -45,8 +47,10 @@ struct AppState {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LoginRequest {
     username: String,
+    login_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -110,7 +114,7 @@ fn map_gateway_err(e: GatewayError) -> (StatusCode, Json<ErrorBody>) {
     }
 }
 
-fn extract_session_token(headers: &HeaderMap) -> Option<String> {
+fn extract_session_token(headers: &HeaderMap, cookie: &str) -> Option<String> {
     if let Some(auth) = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -121,7 +125,7 @@ fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
         for part in cookie_hdr.split(';') {
             let trimmed = part.trim();
-            if let Some(val) = trimmed.strip_prefix(&format!("{SESSION_COOKIE_NAME}=")) {
+            if let Some(val) = trimmed.strip_prefix(&format!("{cookie}=")) {
                 return Some(val.to_string());
             }
         }
@@ -129,23 +133,32 @@ fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+fn session_cookie(mode: RuntimeMode) -> &'static str {
+    match mode {
+        RuntimeMode::Fixture => SESSION_COOKIE_NAME,
+        RuntimeMode::Integration => "chartlock_integration",
+        RuntimeMode::Live => "chartlock_live",
+    }
+}
+
 async fn require_auth(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<AuthenticatedPrincipal, (StatusCode, Json<ErrorBody>)> {
-    if state.cfg.mode != RuntimeMode::Fixture {
+    if state.cfg.mode != RuntimeMode::Fixture && state.connected_auth.is_none() {
         return Err(denied());
     }
-    let token = extract_session_token(headers).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "authentication required".into(),
-                code: "unauthorized",
-            }),
-        )
-    })?;
-    state
+    let token =
+        extract_session_token(headers, session_cookie(state.cfg.mode)).ok_or_else(|| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorBody {
+                    error: "authentication required".into(),
+                    code: "unauthorized",
+                }),
+            )
+        })?;
+    let principal = state
         .db
         .authenticate_session(&token, &state.cfg.session_secret)
         .await
@@ -157,7 +170,11 @@ async fn require_auth(
                     code: "unauthorized",
                 }),
             )
-        })
+        })?;
+    if state.cfg.mode != RuntimeMode::Fixture && !ConnectedAuth::permits(&principal) {
+        return Err(denied());
+    }
+    Ok(principal)
 }
 
 async fn health(State(state): State<AppState>) -> impl IntoResponse {
@@ -182,25 +199,26 @@ async fn login(
     State(state): State<AppState>,
     Json(req): Json<LoginRequest>,
 ) -> Result<Response, (StatusCode, Json<ErrorBody>)> {
-    if state.cfg.mode != RuntimeMode::Fixture {
+    let connected = state.cfg.mode != RuntimeMode::Fixture;
+    if connected
+        && !state
+            .connected_auth
+            .as_ref()
+            .is_some_and(|auth| auth.verify(&req.username, req.login_key.as_deref()))
+    {
         return Err(denied());
     }
     let (principal, raw_token) = state
         .db
         .create_session(&req.username, &state.cfg.session_secret)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(ErrorBody {
-                    error: e.to_string(),
-                    code: "invalid_credentials",
-                }),
-            )
-        })?;
-
-    let cookie =
-        format!("{SESSION_COOKIE_NAME}={raw_token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200");
+        .map_err(|_| denied())?;
+    if connected && !ConnectedAuth::permits(&principal) {
+        let _ = state.db.revoke_session(principal.session_id).await;
+        return Err(denied());
+    }
+    let name = session_cookie(state.cfg.mode);
+    let cookie = format!("{name}={raw_token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=43200");
     let mut resp = Json(serde_json::json!({
         "principal": principal,
         "mode": state.cfg.mode.as_str()
@@ -215,7 +233,10 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoR
     if let Ok(p) = require_auth(&state, &headers).await {
         let _ = state.db.revoke_session(p.session_id).await;
     }
-    let cookie = format!("{SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0");
+    let cookie = format!(
+        "{}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0",
+        session_cookie(state.cfg.mode)
+    );
     let mut resp = Json(serde_json::json!({ "logged_out": true })).into_response();
     resp.headers_mut()
         .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
@@ -231,6 +252,26 @@ async fn me(
         "principal": principal,
         "mode": state.cfg.mode.as_str()
     })))
+}
+
+async fn ask_assistant(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(patient_id): Path<String>,
+    Json(request): Json<chartlock_gateway::assistant::Ask>,
+) -> Result<impl IntoResponse, ApiError> {
+    let principal = require_auth(&state, &headers).await?;
+    let assistant = chartlock_gateway::assistant::AssistantGateway {
+        clinical: &state.clinical,
+        pharmacy: &state.pharmacy,
+        billing: &state.billing,
+    };
+    let result = assistant
+        .answer(&principal, &patient_id, request)
+        .await
+        .map_err(map_gateway_err)?;
+    require_auth(&state, &headers).await?;
+    Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(result)))
 }
 
 async fn clinical_workspace(
@@ -676,9 +717,22 @@ async fn can_stream(state: &AppState, headers: &HeaderMap, scope: &Scope) -> boo
     let Ok(p) = require_auth(state, headers).await else {
         return false;
     };
-    p.role==Role::Clinical && state.db.verify_assignment(&p.principal_id,p.role,&scope.patient_id).await.unwrap_or(false)
-    && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM workflow_runs WHERE run_id=$1 AND patient_id=$2 AND principal_id=$3 AND role='clinical' AND mode=$4 AND workflow_kind IN ('clinical_discrepancy_extraction','clinical_correction_withdrawal'))")
-        .bind(scope.run_id).bind(&scope.patient_id).bind(&p.principal_id).bind(state.cfg.mode.as_str()).fetch_one(&state.db.pool).await.unwrap_or(false)
+    p.role == Role::Clinical
+        && state
+            .db
+            .verify_assignment(&p.principal_id, p.role, &scope.patient_id)
+            .await
+            .unwrap_or(false)
+        && state
+            .db
+            .is_authorized_clinical_run(
+                scope.run_id,
+                &scope.patient_id,
+                &p.principal_id,
+                state.cfg.mode,
+            )
+            .await
+            .unwrap_or(false)
 }
 
 async fn emit(
@@ -713,15 +767,15 @@ async fn events_stream(
     Query(scope): Query<Scope>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     let p = require_auth(&state, &headers).await?;
-    let allowed = can_stream(&state, &headers, &scope).await;
-    state
-        .db
-        .access_event(&p, &scope.patient_id, "subscribe_progress", allowed)
-        .await
-        .map_err(|_| denied())?;
-    if !allowed {
-        return Err(denied());
-    }
+    chartlock_gateway::authorize_progress_stream(
+        &state.db,
+        &p,
+        &scope.patient_id,
+        scope.run_id,
+        state.cfg.mode,
+    )
+    .await
+    .map_err(|_| denied())?;
     let rx = state.progress_tx.subscribe();
     let stream = futures::stream::unfold(
         (rx, state, headers, scope),
@@ -803,13 +857,30 @@ async fn main() -> anyhow::Result<()> {
         .and_then(|p| p.parent())
         .unwrap()
         .to_path_buf();
-    let (cfg, store) = if AppConfig::from_env().mode == RuntimeMode::Fixture {
+    let (mut cfg, store) = if AppConfig::from_env().mode == RuntimeMode::Fixture {
         chartlock_db::local_config(&workspace_root, false)?
     } else {
-        load_env_files(&workspace_root);
         (AppConfig::from_env(), PathBuf::new())
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if args == ["--verify-connected-packs"] {
+        let count = chartlock_db::connected_bindings(&cfg)?.len();
+        anyhow::ensure!(
+            cfg.meko_call_budget >= count,
+            "insufficient call budget for pack checks"
+        );
+        LiveMekoAdapter::connected(&cfg).await?;
+        println!(
+            "Verified {count} pack mappings and owner grants, including shared-care conversation opt-out. Read only."
+        );
+        return Ok(());
+    }
+    if args == ["--bootstrap-connected"] {
+        anyhow::ensure!(cfg.mode != RuntimeMode::Fixture, "connected mode required");
+        let owner = sqlx::PgPool::connect(&cfg.migration_database_url).await?;
+        return chartlock_db::bootstrap_connected(&owner, &workspace_root.join("fixtures"), &cfg)
+            .await;
+    }
     if !args.is_empty() {
         anyhow::ensure!(cfg.mode == RuntimeMode::Fixture, "local fixture only");
         let owner = sqlx::PgPool::connect(&cfg.migration_database_url).await?;
@@ -834,6 +905,13 @@ async fn main() -> anyhow::Result<()> {
         .connect(&cfg.database_url)
         .await?;
     chartlock_db::check_target(&app_pool, cfg.mode).await?;
+    let connected_auth = if cfg.mode != RuntimeMode::Fixture {
+        chartlock_db::check_connected_role(&app_pool, cfg.mode, "chartlock_app").await?;
+        chartlock_db::verify_connected_bindings(&app_pool, &cfg).await?;
+        Some(ConnectedAuth::from_env(&mut cfg)?)
+    } else {
+        None
+    };
     let db = DbRepo::new(app_pool);
 
     let (llm, meko): (Arc<dyn LlmClient>, Arc<dyn MekoAdapter>) = match cfg.mode {
@@ -863,16 +941,7 @@ async fn main() -> anyhow::Result<()> {
                     Arc::new(GeminiClient::new(gemini_key, resolved_llm.model)?)
                 }
             };
-            let meko_key = cfg
-                .meko_api_key
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("MEKO_API_KEY required in integration/live mode"))?;
-            let meko: Arc<dyn MekoAdapter> = Arc::new(LiveMekoAdapter::new(
-                meko_key,
-                cfg.meko_api_url.clone(),
-                cfg.meko_mcp_url.clone(),
-                cfg.meko_call_budget,
-            )?);
+            let meko: Arc<dyn MekoAdapter> = Arc::new(LiveMekoAdapter::connected(&cfg).await?);
             (llm, meko)
         }
     };
@@ -880,6 +949,7 @@ async fn main() -> anyhow::Result<()> {
     let (progress_tx, _) = broadcast::channel::<ProgressEvent>(64);
 
     let state = AppState {
+        connected_auth,
         clinical: ClinicalGateway::new(db.clone(), llm, meko.clone(), cfg.mode),
         pharmacy: PharmacyGateway::new(db.clone(), meko.clone(), cfg.mode),
         billing: BillingGateway::with_mode(db.clone(), cfg.mode),
@@ -904,6 +974,8 @@ async fn main() -> anyhow::Result<()> {
 }
 
 fn router(state: AppState) -> anyhow::Result<Router> {
+    let connected = state.cfg.mode != RuntimeMode::Fixture;
+    let origin = state.cfg.web_origin.parse::<HeaderValue>()?;
     let cors = CorsLayer::new()
         .allow_origin(state.cfg.web_origin.parse::<HeaderValue>()?)
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
@@ -921,6 +993,10 @@ fn router(state: AppState) -> anyhow::Result<Router> {
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me", get(me))
         .route("/api/patients", get(list_patients))
+        .route(
+            "/api/patients/{patient_id}/assistant",
+            post(ask_assistant).layer(axum::extract::DefaultBodyLimit::max(2048)),
+        )
         .route(
             "/api/clinical/patients/{patient_id}/workspace",
             get(clinical_workspace),
@@ -1011,6 +1087,24 @@ fn router(state: AppState) -> anyhow::Result<Router> {
                 response
             },
         ))
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let allowed = !connected
+                    || (req
+                        .headers()
+                        .get(header::ORIGIN)
+                        .is_none_or(|o| o == origin)
+                        && (req.method() != Method::POST
+                            || req.headers().contains_key(header::ORIGIN)
+                            || req.headers().contains_key(header::AUTHORIZATION)));
+                async move {
+                    if !allowed {
+                        return denied().into_response();
+                    }
+                    next.run(req).await
+                }
+            },
+        ))
         .layer(cors)
         .with_state(state))
 }
@@ -1039,6 +1133,7 @@ mod tests {
         let fake = Arc::new(FixtureMekoAdapter::new());
         let (progress_tx, _) = broadcast::channel(8);
         let state = AppState {
+            connected_auth: None,
             clinical: ClinicalGateway::new(
                 db.clone(),
                 Arc::new(FixtureLlmClient),
@@ -1104,15 +1199,26 @@ mod tests {
                         .contains(SYNTHETIC_PRIVATE_MARKER_P101)
                 );
             }
-            assert_eq!(
-                client
-                    .get(format!("{base}/{stream}"))
-                    .bearer_auth(&key)
-                    .send()
-                    .await
-                    .unwrap()
-                    .status(),
-                403
+            let stream_res = client
+                .get(format!("{base}/{stream}"))
+                .bearer_auth(&key)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(stream_res.status(), 403);
+            let stream_body = stream_res.text().await.unwrap();
+            assert!(!stream_body.contains("event: progress"));
+            assert!(!stream_body.contains(SYNTHETIC_PRIVATE_MARKER_P101));
+            let denied_stream_audits: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM audit_events WHERE patient_id = 'P-101' AND actor_principal_id = $1 AND action = 'subscribe_progress' AND result = 'denied'",
+            )
+            .bind(name)
+            .fetch_one(&owner)
+            .await
+            .unwrap();
+            assert!(
+                denied_stream_audits >= 1,
+                "Expected denied subscribe_progress audit event for {name}"
             );
             assert_eq!(
                 client
@@ -1296,6 +1402,7 @@ mod tests {
             .event_id;
 
         let state = AppState {
+            connected_auth: None,
             clinical,
             pharmacy,
             billing,

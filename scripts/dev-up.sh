@@ -2,10 +2,38 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-MODE="${CHARTLOCK_MODE:-fixture}"
+MODE="${CHARTLOCK_MODE:-connected}"
 
 echo "==> Starting ChartLock (mode=${MODE})"
 cd "$ROOT"
+
+if [[ "$MODE" == "connected" ]]; then
+  echo "==> Initializing connected mode (PostgreSQL + local credentials)..."
+  python3 -B scripts/connected.py init
+
+  echo "==> Starting connected backend (chartlock-api)..."
+  python3 -B scripts/connected.py api --allow-provider >> "$ROOT/.local-state/connected-api.log" 2>&1 &
+  API_PID=$!
+
+  cleanup_connected() {
+    echo ""
+    echo "==> Shutting down connected ChartLock processes..."
+    kill "$API_PID" 2>/dev/null || true
+  }
+  trap cleanup_connected EXIT INT TERM
+
+  for _ in $(seq 1 40); do
+    if curl -sf http://127.0.0.1:18081/api/health >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.5
+  done
+
+  echo "==> Starting connected frontend on http://127.0.0.1:13001..."
+  echo "    (Run 'python3 -B scripts/connected.py publish --allow-provider' after clinician approval)"
+  python3 -B scripts/connected.py web
+  exit 0
+fi
 
 echo "==> Starting local PostgreSQL 16 via Docker Compose..."
 [[ "$MODE" == fixture && -z "${CHARTLOCK_TEST_ID:-}" ]] || exit 2

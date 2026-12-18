@@ -2068,24 +2068,130 @@ pub async fn build_evidence_checks_view_impl(
         let docs = db
             .list_clinical_documents(patient_id, Role::Clinical)
             .await?;
-        let non_addendum: Vec<_> = docs
-            .into_iter()
-            .filter(|d| d.doc_type != "signed_addendum")
-            .collect();
-        let eval = chartlock_core::evaluate_clinical_notes_evidence(&non_addendum);
-        let tone = match eval.outcome {
-            chartlock_core::EvidenceOutcome::Discrepancy
-            | chartlock_core::EvidenceOutcome::Candidate => "amber",
-            chartlock_core::EvidenceOutcome::NoPatientAssertion => "emerald",
-            _ => "slate",
+        let fact_versions = db
+            .list_all_fact_versions(patient_id, Role::Clinical.as_str())
+            .await?;
+        let addendum_doc = docs.iter().find(|d| d.doc_type == "signed_addendum");
+        let verified_withdrawal = fact_versions
+            .iter()
+            .find(|f| f.is_withdrawal && f.status == "published_verified");
+        let pending_withdrawal = fact_versions.iter().find(|f| {
+            f.is_withdrawal
+                && matches!(
+                    f.status.as_str(),
+                    "draft"
+                        | "proposed"
+                        | "pending_review"
+                        | "pending_approval"
+                        | "approved"
+                        | "approved_for_publish"
+                        | "publishing"
+                        | "delivery_ambiguous"
+                )
+        });
+        let rejected_withdrawal = fact_versions
+            .iter()
+            .find(|f| f.is_withdrawal && f.status == "rejected");
+
+        let (eval, tone, title) = if let Some(w) = verified_withdrawal {
+            let mut citations = vec![chartlock_core::EvidenceCitation {
+                source_id: w.source_doc_id.clone(),
+                source_kind: "signed_addendum".into(),
+                event_time: Some(w.observed_on.to_string()),
+                known_time: w.correction_signed_at.map(|t| t.to_rfc3339()),
+                quote_or_value: w.source_quote.clone(),
+                sha256: Some(w.source_doc_sha256.clone()),
+            }];
+            if let Some(add) = addendum_doc
+                && add.document_id != w.source_doc_id
+            {
+                citations.push(chartlock_core::EvidenceCitation {
+                    source_id: add.document_id.clone(),
+                    source_kind: "signed_addendum".into(),
+                    event_time: Some(add.observed_on.to_string()),
+                    known_time: None,
+                    quote_or_value: add.title.clone(),
+                    sha256: Some(add.content_sha256.clone()),
+                });
+            }
+            (
+                chartlock_core::EvidenceEvaluationResult {
+                    outcome: chartlock_core::EvidenceOutcome::NoPatientAssertion,
+                    rule_id: "RULE-CLINICAL-CORRECTION-V1".into(),
+                    reference_id: Some(chartlock_core::REF_CDC_PENICILLIN.reference_id.into()),
+                    reference_revision: Some(chartlock_core::REF_CDC_PENICILLIN.revision.into()),
+                    reference_excerpt_sha256: Some(
+                        chartlock_core::REF_CDC_PENICILLIN.excerpt_sha256(),
+                    ),
+                    headline: format!(
+                        "Active chart corrected — prior reaction withdrawn (v{} verified)",
+                        w.version
+                    ),
+                    explanation: format!(
+                        "Verified signed addendum and published withdrawal ({} v{}) superseded the earlier unconfirmed penicillin reaction discrepancy. Older discrepancy notes are retained strictly as historical audit context; current active chart carries no personal reaction assertion (does not assert universal medication safety).",
+                        w.fact_id, w.version
+                    ),
+                    policy_note: Some(
+                        "Verified correction supersedes prior reaction; historical evidence is preserved for replay only."
+                            .into(),
+                    ),
+                    citations,
+                    document_search_score: None,
+                    structured_result_available: Some(true),
+                    duplicate_lineage_ids: Vec::new(),
+                    human_review_required: false,
+                    prescribing_or_clearance_issued: false,
+                },
+                "emerald",
+                "Active chart evidence assessment (current — corrected)",
+            )
+        } else {
+            let base_docs: Vec<_> = docs
+                .iter()
+                .filter(|d| d.doc_type != "signed_addendum")
+                .cloned()
+                .collect();
+            let mut eval = chartlock_core::evaluate_clinical_notes_evidence(&base_docs);
+            if let Some(w) = pending_withdrawal {
+                eval.headline = format!(
+                    "Withdrawal {} ({} v{}) — prior discrepancy remains active until verified",
+                    w.status, w.fact_id, w.version
+                );
+                eval.policy_note = Some(format!(
+                    "Signed addendum withdrawal ({} v{}) is in '{}' state; active shared state changes only after approval and verified publication.",
+                    w.fact_id, w.version, w.status
+                ));
+                if let Some(add) = addendum_doc {
+                    eval.citations.push(chartlock_core::EvidenceCitation {
+                        source_id: add.document_id.clone(),
+                        source_kind: "signed_addendum_pending".into(),
+                        event_time: Some(add.observed_on.to_string()),
+                        known_time: None,
+                        quote_or_value: format!("Pending withdrawal ({}): {}", w.status, add.title),
+                        sha256: Some(add.content_sha256.clone()),
+                    });
+                }
+            } else if let Some(w) = rejected_withdrawal {
+                eval.policy_note = Some(format!(
+                    "Prior withdrawal proposal ({} v{}) was rejected by human review; earlier chart assessment remains active.",
+                    w.fact_id, w.version
+                ));
+            } else if let Some(add) = addendum_doc {
+                eval.policy_note = Some(format!(
+                    "Signed addendum ({}) recorded on chart; awaiting explicit clinician withdrawal proposal and approval before superseding active evidence.",
+                    add.document_id
+                ));
+            }
+            let tone = match eval.outcome {
+                chartlock_core::EvidenceOutcome::Discrepancy
+                | chartlock_core::EvidenceOutcome::Candidate => "amber",
+                chartlock_core::EvidenceOutcome::NoPatientAssertion => "emerald",
+                _ => "slate",
+            };
+            (eval, tone, "Active chart evidence assessment (current)")
         };
-        Some(eval_to_state_item(
-            "live_chart",
-            "chart",
-            "Active chart evidence assessment",
-            tone,
-            eval,
-        ))
+
+        Some(eval_to_state_item("live_chart", "chart", title, tone, eval))
     } else {
         None
     };

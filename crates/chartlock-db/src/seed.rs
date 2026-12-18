@@ -26,6 +26,33 @@ pub async fn seed_fixture_patients(
 ) -> Result<(), anyhow::Error> {
     anyhow::ensure!(cfg.mode == chartlock_core::RuntimeMode::Fixture);
     crate::check_target(migration_pool, cfg.mode).await?;
+    seed_synthetic(migration_pool, fixtures_root, cfg, None).await
+}
+
+/// Explicit owner-only operation. Never runs on ordinary API or publisher startup.
+pub async fn bootstrap_connected(
+    pool: &PgPool,
+    root: &Path,
+    cfg: &AppConfig,
+) -> anyhow::Result<()> {
+    let bindings = crate::connected_bindings(cfg)?;
+    crate::check_target(pool, cfg.mode).await?;
+    let owner: bool = sqlx::query_scalar("SELECT current_user = 'chartlock_admin' AND (SELECT COUNT(*) FROM pg_roles WHERE rolname IN ('chartlock_app','chartlock_publisher') AND NOT rolsuper AND NOT rolbypassrls)=2").fetch_one(pool).await?;
+    anyhow::ensure!(
+        owner,
+        "initialize the isolated connected database and service roles first"
+    );
+    sqlx::migrate!("../../migrations").run(pool).await?;
+    seed_synthetic(pool, root, cfg, Some(&bindings)).await
+}
+
+async fn seed_synthetic(
+    migration_pool: &PgPool,
+    fixtures_root: &Path,
+    cfg: &AppConfig,
+    bindings: Option<&crate::Bindings>,
+) -> anyhow::Result<()> {
+    let include_control = bindings.is_none() || !cfg.p102_packs.is_empty();
 
     let p101_pcp = std::fs::read_to_string(fixtures_root.join("p101/note-v1-pcp.txt"))?;
     let p101_er = std::fs::read_to_string(fixtures_root.join("p101/note-v2-er.txt"))?;
@@ -57,6 +84,9 @@ pub async fn seed_fixture_patients(
             false,
         ),
     ] {
+        if patient_id == "P-102" && !include_control {
+            continue;
+        }
         sqlx::query(
             "INSERT INTO patients (
                 patient_id, full_name, dob, mrn, synthetic_banner, supports_addendum, control_label
@@ -189,6 +219,9 @@ pub async fn seed_fixture_patients(
             "claim_status_check",
         ),
     ] {
+        if patient_id == "P-102" && !include_control {
+            continue;
+        }
         sqlx::query(
             "INSERT INTO assignments (assignment_id, principal_id, role, patient_id, purpose, valid_until)
              VALUES ($1,$2,$3,$4,$5,$6)
@@ -204,7 +237,7 @@ pub async fn seed_fixture_patients(
         .await?;
     }
 
-    // 4. Independent four-pack mappings for P-101 and P-102 (fixture mode)
+    // 4. Independent pack mappings. Refuse to rebind an existing database.
     for (patient_id, domain, fixture_uuid) in [
         ("P-101", "clinical", "00000000-0000-4000-8000-000000000101"),
         ("P-101", "pharmacy", "00000000-0000-4000-8000-000000000102"),
@@ -223,17 +256,39 @@ pub async fn seed_fixture_patients(
             "00000000-0000-4000-8000-000000000204",
         ),
     ] {
+        if patient_id == "P-102" && !include_control {
+            continue;
+        }
+        let id = bindings
+            .map(|b| b[&(patient_id.to_string(), domain.to_string())].as_str())
+            .unwrap_or(fixture_uuid);
         sqlx::query(
             "INSERT INTO pack_bindings (patient_id, domain, pack_uuid, mode, conversation_search_opt_out)
-             VALUES ($1, $2, $3, 'fixture', $4)
+             VALUES ($1, $2, $3, $5, $4)
              ON CONFLICT (patient_id, domain, mode) DO NOTHING",
         )
         .bind(patient_id)
         .bind(domain)
-        .bind(fixture_uuid)
+        .bind(id)
         .bind(domain == "shared_care")
+        .bind(cfg.mode.as_str())
         .execute(&mut *tx)
         .await?;
+    }
+
+    if let Some(expected) = bindings {
+        let rows: Vec<(String, String, String, String)> =
+            sqlx::query_as("SELECT patient_id,domain,pack_uuid,mode FROM pack_bindings")
+                .fetch_all(&mut *tx)
+                .await?;
+        anyhow::ensure!(
+            rows.len() == expected.len()
+                && rows
+                    .into_iter()
+                    .all(|(p, d, id, m)| m == cfg.mode.as_str()
+                        && expected.get(&(p, d)) == Some(&id)),
+            "connected pack mapping mismatch"
+        );
     }
 
     // 5. Clinical documents for P-101 (FORCE RLS requires matching patient + clinical role)
@@ -288,15 +343,16 @@ pub async fn seed_fixture_patients(
         );
     }
 
-    // 6. Clinical documents for P-102 (separate RLS patient scope!)
-    sqlx::query("SELECT set_config('app.current_patient_id', 'P-102', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SELECT set_config('app.current_role', 'clinical', true)")
-        .execute(&mut *tx)
-        .await?;
+    if include_control {
+        // 6. Clinical documents for P-102 (separate RLS patient scope!)
+        sqlx::query("SELECT set_config('app.current_patient_id', 'P-102', true)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT set_config('app.current_role', 'clinical', true)")
+            .execute(&mut *tx)
+            .await?;
 
-    sqlx::query(
+        sqlx::query(
         "INSERT INTO clinical_documents (
             document_id, patient_id, version, doc_type, title, observed_on,
             content, content_sha256, private_marker_present
@@ -310,7 +366,7 @@ pub async fn seed_fixture_patients(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
+        sqlx::query(
         "INSERT INTO clinical_documents (
             document_id, patient_id, version, doc_type, title, observed_on,
             content, content_sha256, private_marker_present
@@ -324,22 +380,22 @@ pub async fn seed_fixture_patients(
     .execute(&mut *tx)
     .await?;
 
-    for (id, hash) in [
-        ("doc-p102-pcp-01", &p102_pcp_sha),
-        ("doc-p102-er-01", &p102_er_sha),
-    ] {
-        let existing: String = sqlx::query_scalar(
+        for (id, hash) in [
+            ("doc-p102-pcp-01", &p102_pcp_sha),
+            ("doc-p102-er-01", &p102_er_sha),
+        ] {
+            let existing: String = sqlx::query_scalar(
             "SELECT content FROM clinical_documents WHERE document_id=$1 AND version=1 AND patient_id='P-102'",
         )
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        anyhow::ensure!(
-            &sha256_hex(existing.as_bytes()) == hash,
-            "changed P-102 fixture requires a new document version"
-        );
+            anyhow::ensure!(
+                &sha256_hex(existing.as_bytes()) == hash,
+                "changed P-102 fixture requires a new document version"
+            );
+        }
     }
-
     // 7. Proposed medication orders (same drug, distinct order IDs and patients)
     sqlx::query(
         "INSERT INTO medication_events (
@@ -354,7 +410,8 @@ pub async fn seed_fixture_patients(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query(
+    if include_control {
+        sqlx::query(
         "INSERT INTO medication_events (
             event_id, patient_id, source_id, version, event_kind, drug_name, dose, status, effective_at
          ) VALUES (
@@ -366,7 +423,7 @@ pub async fn seed_fixture_patients(
     )
     .execute(&mut *tx)
     .await?;
-
+    }
     // 8. Independent billing claims (each seeded under its own RLS patient + billing scope)
     sqlx::query("SELECT set_config('app.current_patient_id', 'P-101', true)")
         .execute(&mut *tx)
@@ -388,10 +445,11 @@ pub async fn seed_fixture_patients(
     .execute(&mut *tx)
     .await?;
 
-    sqlx::query("SELECT set_config('app.current_patient_id', 'P-102', true)")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
+    if include_control {
+        sqlx::query("SELECT set_config('app.current_patient_id', 'P-102', true)")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
         "INSERT INTO billing_claims (
             claim_id, patient_id, encounter_date, claim_status, missing_admin_fields, administrative_note
          ) VALUES (
@@ -404,7 +462,7 @@ pub async fn seed_fixture_patients(
     .bind(NaiveDate::from_ymd_opt(2026, 10, 4).unwrap())
     .execute(&mut *tx)
     .await?;
-
+    }
     tx.commit().await?;
     Ok(())
 }

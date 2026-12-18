@@ -29,6 +29,7 @@ export interface HealthStatus {
   nebius_configured: boolean;
   gemini_configured: boolean;
   meko_configured: boolean;
+  test_instance?: string | null;
   p101_packs_configured: number;
   p102_packs_configured?: number;
   quota?: {

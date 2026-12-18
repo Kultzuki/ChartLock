@@ -1,4 +1,4 @@
-use chartlock_core::{AppConfig, RuntimeMode, load_env_files};
+use chartlock_core::{AppConfig, RuntimeMode};
 use chartlock_db::DbRepo;
 use chartlock_gateway::PublisherGateway;
 use chartlock_meko::{FixtureMekoAdapter, LiveMekoAdapter, MekoAdapter};
@@ -24,7 +24,6 @@ async fn main() -> anyhow::Result<()> {
     let (cfg, store) = if AppConfig::from_env().mode == RuntimeMode::Fixture {
         chartlock_db::local_config(&workspace_root, false)?
     } else {
-        load_env_files(&workspace_root);
         anyhow::ensure!(run_once, "Connected publisher requires --once");
         (AppConfig::from_env(), PathBuf::new())
     };
@@ -48,15 +47,9 @@ async fn main() -> anyhow::Result<()> {
             Arc::new(fixture)
         }
         RuntimeMode::Integration | RuntimeMode::Live => {
-            let meko_key = cfg.meko_api_key.clone().ok_or_else(|| {
-                anyhow::anyhow!("MEKO_API_KEY required for publisher in integration/live mode")
-            })?;
-            Arc::new(LiveMekoAdapter::new(
-                meko_key,
-                cfg.meko_api_url.clone(),
-                cfg.meko_mcp_url.clone(),
-                cfg.meko_call_budget,
-            )?)
+            chartlock_db::check_connected_role(&db.pool, cfg.mode, "chartlock_publisher").await?;
+            chartlock_db::verify_connected_bindings(&db.pool, &cfg).await?;
+            Arc::new(LiveMekoAdapter::connected(&cfg).await?)
         }
     };
 

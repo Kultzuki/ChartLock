@@ -1,3 +1,4 @@
+pub mod assistant;
 pub mod phase2;
 pub mod phase3;
 pub use phase2::*;
@@ -148,7 +149,7 @@ impl ClinicalGateway {
         let allowed = principal.role == Role::Clinical
             && self
                 .db
-                .verify_assignment(&principal.principal_id, Role::Clinical, patient_id)
+                .verify_active_session_and_assignment(principal, patient_id)
                 .await?;
         self.db
             .access_event(principal, patient_id, action, allowed)
@@ -827,7 +828,7 @@ impl PharmacyGateway {
         let allowed = principal.role == Role::Pharmacy
             && self
                 .db
-                .verify_assignment(&principal.principal_id, Role::Pharmacy, patient_id)
+                .verify_active_session_and_assignment(principal, patient_id)
                 .await?;
         self.db
             .access_event(principal, patient_id, action, allowed)
@@ -1646,4 +1647,32 @@ pub(crate) fn metadata_matches(
         && meta["version"] == payload.version
         && meta["patient_id"] == payload.patient_id
         && meta["fact_id"] == payload.fact_id
+}
+
+/// Authorizes a caller to subscribe to a clinical workflow progress stream (`/api/events/stream`)
+/// and records a `subscribe_progress` audit event for both allowed and denied attempts.
+pub async fn authorize_progress_stream(
+    db: &DbRepo,
+    principal: &AuthenticatedPrincipal,
+    patient_id: &str,
+    run_id: Uuid,
+    mode: RuntimeMode,
+) -> Result<(), GatewayError> {
+    let allowed = principal.role == Role::Clinical
+        && db
+            .verify_assignment(&principal.principal_id, principal.role, patient_id)
+            .await
+            .unwrap_or(false)
+        && db
+            .is_authorized_clinical_run(run_id, patient_id, &principal.principal_id, mode)
+            .await
+            .unwrap_or(false);
+    db.access_event(principal, patient_id, "subscribe_progress", allowed)
+        .await?;
+    if !allowed {
+        return Err(GatewayError::Forbidden(
+            "Not authorized to subscribe to this clinical progress stream".into(),
+        ));
+    }
+    Ok(())
 }

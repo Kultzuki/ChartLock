@@ -3,17 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import {
   FileText,
-  GitBranch,
   History,
   Info,
-  LayoutGrid,
+  LogOut,
   MoreHorizontal,
   Pill,
   Receipt,
   RotateCcw,
   ShieldCheck,
   UserCheck,
-  Users,
   X,
 } from "lucide-react";
 import type {
@@ -39,6 +37,7 @@ interface ChartHeaderProps {
   onSwitchSession: (username: string) => void;
   onOpenActivity: () => void;
   onResetFixture: () => void;
+  onSignOut?: () => void;
 }
 
 const DEMO_SESSIONS: {
@@ -47,7 +46,7 @@ const DEMO_SESSIONS: {
   role: Role;
   icon: typeof FileText;
 }[] = [
-  { username: "clinician_1", label: "Clinical", role: "clinical", icon: FileText },
+  { username: "clinician_1", label: "Doctor", role: "clinical", icon: FileText },
   { username: "pharmacist_1", label: "Pharmacy", role: "pharmacy", icon: Pill },
   { username: "billing_1", label: "Billing", role: "billing", icon: Receipt },
 ];
@@ -55,17 +54,16 @@ const DEMO_SESSIONS: {
 export function ChartHeader({
   principal,
   health,
-  activeScreen,
   patients,
   selectedPatientId,
   activityCount,
   switchingRole,
   resetting,
-  onSelectScreen,
   onSelectPatient,
   onSwitchSession,
   onOpenActivity,
   onResetFixture,
+  onSignOut,
 }: ChartHeaderProps) {
   const mode = health?.mode ?? "fixture";
   const selectedPatient =
@@ -119,62 +117,87 @@ export function ChartHeader({
     <>
       <header className="relative z-40 border-b border-[#E3E5DF] bg-white/95 backdrop-blur-xs lg:sticky lg:top-0">
         <div className="mx-auto flex max-w-[1080px] flex-col gap-2.5 px-4 py-2.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between lg:gap-3 lg:px-8 xl:gap-6">
-          {/* Row 1 on mobile/tablet: Brand + Utility actions */}
-          <div className="flex min-w-0 items-center justify-between gap-3 lg:justify-start">
-            <div className="flex min-w-0 items-center gap-3">
+          {/* Row 1 on mobile/tablet: Brand + Role pill + Compact utility actions (hidden brand on desktop where Left Sidebar owns it) */}
+          <div className="flex min-w-0 items-center justify-between gap-2 lg:justify-start">
+            <div className="flex min-w-0 items-center gap-2 lg:hidden">
               <div className="flex shrink-0 items-center gap-2">
                 <span
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#34594D] text-white"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#14533C] text-white"
                   aria-hidden="true"
                 >
                   <ShieldCheck className="h-4 w-4" strokeWidth={1.85} />
                 </span>
-                <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-[#28352F]">
+                <span className="whitespace-nowrap text-[15px] font-semibold tracking-[-0.015em] text-[#1E2924]">
                   ChartLock
                 </span>
               </div>
 
               {principal && (
-                <>
-                  <span className="hidden h-4 w-px shrink-0 bg-[#E3E5DF] sm:inline-block" aria-hidden="true" />
-                  <div className="hidden min-w-0 items-center gap-2 sm:flex">
-                    <span className="max-w-[155px] truncate text-[13px] font-medium text-[#53625A] xl:max-w-[230px]">
-                      {principal.display_name}
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap rounded-md bg-[#F1F2EC] px-2 py-0.5 text-[11px] font-medium text-[#53625A]">
-                      {formatRoleLabel(principal.role)}
-                    </span>
-                  </div>
-                </>
+                <span className="shrink-0 whitespace-nowrap rounded-full bg-[#EBF4F0] px-2.5 py-0.5 text-[11px] font-semibold text-[#14533C]">
+                  {formatRoleLabel(principal.role)}
+                </span>
               )}
             </div>
 
-            {/* Mobile/Tablet Utility Buttons */}
-            <div className="flex items-center gap-1.5 lg:hidden">
-              <button
-                type="button"
-                onClick={onOpenActivity}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-[10px] border border-[#E3E5DF] bg-white px-3 py-1.5 text-[13px] font-medium text-[#28352F] transition-colors duration-150 hover:bg-[#F7F7F2]"
+            {/* Desktop compact patient switcher sits on the left of the slim top bar */}
+            {patients.length > 0 && (
+              <nav
+                aria-label="Select synthetic patient"
+                className="hidden items-center gap-1.5 lg:flex"
               >
-                <History className="h-3.5 w-3.5 shrink-0 text-[#53625A]" strokeWidth={1.75} />
-                <span>Activity</span>
-                {activityCount > 0 && (
-                  <span className="ml-0.5 inline-flex min-w-[18px] items-center justify-center rounded-full bg-[#E8EFE8] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#34594D]">
-                    {activityCount}
-                  </span>
-                )}
-              </button>
+                <span className="mr-1 text-[12px] font-medium text-[#6E7D75]">Patient</span>
+                {patients.map((p) => {
+                  const active = p.patient_id === selectedPatientId;
+                  return (
+                    <button
+                      key={p.patient_id}
+                      type="button"
+                      disabled={switchingRole}
+                      aria-pressed={active}
+                      onClick={() => onSelectPatient(p.patient_id)}
+                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-[9px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
+                        active
+                          ? "bg-[#14533C] text-white shadow-[0_1px_2px_rgba(20,83,60,0.14)]"
+                          : "border border-[#E3E5DF] bg-white text-[#28352F] hover:border-[#14533C] hover:text-[#14533C]"
+                      } disabled:opacity-60`}
+                    >
+                      <span className="font-semibold">{p.full_name}</span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 font-mono-data text-[10px] font-semibold ${
+                          active ? "bg-white/20 text-white" : "bg-[#F1F2EC] text-[#53625A]"
+                        }`}
+                      >
+                        {p.patient_id}
+                      </span>
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
 
+            {/* Mobile/Tablet Utility Buttons (slim: Demo options + Sign out; Activity lives in mobile bottom bar) */}
+            <div className="flex items-center gap-1.5 lg:hidden">
               <button
                 type="button"
                 aria-label="Demo options"
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="inline-flex h-[38px] w-[38px] items-center justify-center rounded-[10px] border border-[#E3E5DF] bg-white text-[#53625A] transition-colors duration-150 hover:bg-[#F7F7F2] hover:text-[#28352F]"
+                className="inline-flex h-[36px] w-[36px] items-center justify-center rounded-[10px] border border-[#E3E5DF] bg-white text-[#53625A] transition-colors duration-150 hover:bg-[#F7F7F2] hover:text-[#28352F]"
               >
                 <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
               </button>
+
+              {principal && onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  aria-label="Sign out"
+                  className="inline-flex h-[36px] w-[36px] items-center justify-center rounded-[10px] border border-[#E3E5DF] bg-white text-[#53625A] transition-colors duration-150 hover:border-[#F0C4C4] hover:bg-[#FDF2F2] hover:text-[#A63232]"
+                >
+                  <LogOut className="h-4 w-4" strokeWidth={1.85} />
+                </button>
+              )}
             </div>
           </div>
 
@@ -245,6 +268,17 @@ export function ChartHeader({
                 <MoreHorizontal className="h-4 w-4" strokeWidth={1.85} />
               </button>
 
+              {principal && onSignOut && (
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="ml-2 hidden min-h-[36px] shrink-0 whitespace-nowrap items-center gap-1.5 rounded-[10px] border border-[#E3E5DF] bg-white px-3 py-1.5 text-[13px] font-medium text-[#53625A] transition-colors duration-150 hover:border-[#F0C4C4] hover:bg-[#FDF2F2] hover:text-[#A63232] lg:inline-flex"
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" strokeWidth={1.75} />
+                  <span>Sign out</span>
+                </button>
+              )}
+
               {menuOpen && (
                 <div
                   role="menu"
@@ -254,15 +288,15 @@ export function ChartHeader({
                   <div className="border-b border-[#EFEFE9] px-3 py-2 text-[12px] text-[#6E7D75]">
                     <div className="font-semibold text-[#28352F]">
                       {mode === "fixture"
-                        ? "Sample demo mode"
+                        ? "Offline demo"
                         : mode === "integration"
-                          ? "Integration mode"
+                          ? "Connected demo"
                           : "Live mode"}
                     </div>
                     <div className="mt-0.5">
                       {principal
                         ? `${principal.display_name} · ${formatRoleLabel(principal.role)}`
-                        : "Checking session…"}
+                        : "Checking your sign-in…"}
                     </div>
                   </div>
 
@@ -276,7 +310,7 @@ export function ChartHeader({
                     className="mt-1 flex min-h-[38px] w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-[#28352F] transition-colors hover:bg-[#F7F7F2]"
                   >
                     <Info className="h-4 w-4 text-[#34594D]" strokeWidth={1.75} />
-                    Demo details &amp; policy
+                    About this demo
                   </button>
 
                   {mode === "fixture" && (
@@ -297,7 +331,7 @@ export function ChartHeader({
                       <UserCheck className="h-4 w-4 text-[#34594D]" strokeWidth={1.75} />
                       {principal?.username === "clinician_p101_only"
                         ? "Switch to Dr. Meera Nair (P-101 & P-102)"
-                        : "Test P-101-only doctor (G09)"}
+                        : "Switch to doctor for P-101 only"}
                     </button>
                   )}
 
@@ -322,82 +356,42 @@ export function ChartHeader({
           </div>
         </div>
 
-        {/* Cohesive 3-Screen Navigation + Authorized Patient Switcher */}
-        <div className="border-t border-[#EFEFE9] bg-[#F7F7F2]/90">
-          <div className="mx-auto flex max-w-[1080px] flex-col gap-2 px-4 py-2 sm:px-6 md:flex-row md:items-center md:justify-between lg:px-8">
+        {/* Mobile-only compact segmented Patient Switcher (Desktop patient switcher is in Row 1; section tabs live in Left Sidebar / Mobile Bottom Bar) */}
+        {patients.length > 0 && (
+          <div className="border-t border-[#EFEFE9] bg-[#F7F8F5] px-4 py-2 lg:hidden">
             <nav
-              aria-label="Primary sections"
-              className="flex flex-wrap items-center gap-1"
+              aria-label="Select synthetic patient"
+              className="grid grid-cols-2 gap-1.5"
             >
-              {(
-                [
-                  { id: "workspace", label: "Care workspace", icon: LayoutGrid },
-                  { id: "comparison", label: "Access comparison", icon: Users },
-                  { id: "timeline", label: "Decision timeline", icon: GitBranch },
-                ] as const
-              ).map((tab) => {
-                const TabIcon = tab.icon;
-                const active = activeScreen === tab.id;
+              {patients.map((p) => {
+                const active = p.patient_id === selectedPatientId;
                 return (
                   <button
-                    key={tab.id}
+                    key={p.patient_id}
                     type="button"
                     disabled={switchingRole}
-                    aria-current={active ? "page" : undefined}
-                    onClick={() => onSelectScreen(tab.id)}
-                    className={`inline-flex min-h-[36px] shrink-0 whitespace-nowrap items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1.5 text-[12px] font-semibold transition-colors sm:px-3 sm:text-[13px] ${
+                    aria-pressed={active}
+                    onClick={() => onSelectPatient(p.patient_id)}
+                    className={`flex min-h-[36px] min-w-0 items-center justify-center gap-1.5 rounded-[9px] px-2 py-1 text-[12px] font-medium transition-colors ${
                       active
-                        ? "bg-white text-[#34594D] shadow-[0_1px_2px_rgba(40,53,47,0.06)] ring-1 ring-[#CDDDCF]"
-                        : "text-[#53625A] hover:bg-white/70 hover:text-[#28352F]"
+                        ? "bg-[#14533C] text-white shadow-[0_1px_2px_rgba(20,83,60,0.14)]"
+                        : "border border-[#E3E5DF] bg-white text-[#28352F]"
                     } disabled:opacity-60`}
                   >
-                    <TabIcon className="hidden h-3.5 w-3.5 shrink-0 sm:inline" strokeWidth={1.85} />
-                    <span>{tab.label}</span>
+                    <span className="truncate font-semibold">{p.full_name}</span>
+                    <span
+                      className={`shrink-0 rounded px-1 py-0.5 font-mono-data text-[10px] font-semibold ${
+                        active ? "bg-white/20 text-white" : "bg-[#F1F2EC] text-[#53625A]"
+                      }`}
+                    >
+                      {p.patient_id}
+                    </span>
                   </button>
                 );
               })}
             </nav>
-
-            {patients.length > 0 && (
-              <nav
-                aria-label="Select synthetic patient"
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                <span className="hidden text-[12px] font-medium text-[#6E7D75] lg:inline">
-                  Patient
-                </span>
-                {patients.map((p) => {
-                  const active = p.patient_id === selectedPatientId;
-                  return (
-                    <button
-                      key={p.patient_id}
-                      type="button"
-                      disabled={switchingRole}
-                      aria-pressed={active}
-                      onClick={() => onSelectPatient(p.patient_id)}
-                      className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-[9px] px-2.5 py-1 text-[12px] font-medium transition-colors ${
-                        active
-                          ? "bg-[#34594D] text-white shadow-[0_1px_2px_rgba(40,53,47,0.12)]"
-                          : "border border-[#E3E5DF] bg-white text-[#28352F] hover:border-[#34594D] hover:text-[#34594D]"
-                      } disabled:opacity-60`}
-                    >
-                      <span className="font-semibold">{p.full_name}</span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 font-mono-data text-[10px] font-semibold ${
-                          active
-                            ? "bg-white/20 text-white"
-                            : "bg-[#F1F2EC] text-[#53625A]"
-                        }`}
-                      >
-                        {p.patient_id}
-                      </span>
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
           </div>
-        </div>
+        )}
       </header>
 
       {/* Demo Details Dialog */}
@@ -416,10 +410,10 @@ export function ChartHeader({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 id="demo-details-title" className="text-[17px] font-semibold text-[#28352F]">
-                  Demo details &amp; privacy policy
+                  How this demo works
                 </h2>
                 <p className="mt-1 text-[13px] text-[#6E7D75]">
-                  Fictional patient records for local demonstration only.
+                  All patients are fictional. For demonstration only.
                 </p>
               </div>
               <button
@@ -434,9 +428,9 @@ export function ChartHeader({
 
             <dl className="mt-4 space-y-2.5 rounded-[10px] border border-[#E3E5DF] bg-[#F7F7F2] p-4 text-[13px]">
               <div className="flex justify-between gap-4">
-                <dt className="text-[#6E7D75]">Environment</dt>
+                <dt className="text-[#6E7D75]">Demo mode</dt>
                 <dd className="font-medium capitalize text-[#28352F]">
-                  {mode === "fixture" ? "Local sample fixture" : mode}
+                  {mode === "fixture" ? "Offline demo" : mode}
                 </dd>
               </div>
               <div className="flex justify-between gap-4">
@@ -446,14 +440,14 @@ export function ChartHeader({
                 </dd>
               </div>
               <div className="flex justify-between gap-4">
-                <dt className="text-[#6E7D75]">Comparison adapter</dt>
+                <dt className="text-[#6E7D75]">AI model</dt>
                 <dd className="font-mono-data text-[12px] text-[#53625A]">
                   {health?.llm_model ?? "fixture"}
                 </dd>
               </div>
               {health?.quota && (
                 <div className="flex justify-between gap-4">
-                  <dt className="text-[#6E7D75]">Recorded usage</dt>
+                  <dt className="text-[#6E7D75]">Requests made</dt>
                   <dd className="font-mono-data text-[11px] text-[#53625A]">
                     Meko {health.quota.meko_calls_total} · Nebius {health.quota.nebius_calls_total}{" "}
                     · Gemini {health.quota.gemini_calls_total}
@@ -461,9 +455,7 @@ export function ChartHeader({
                 </div>
               )}
               <div className="border-t border-[#E3E5DF] pt-2.5 text-[12px] leading-relaxed text-[#53625A]">
-                Access boundaries are enforced by the ChartLock application gateway under a
-                single-account deployment. Switching roles signs into a separate server session
-                and clears previous-role data.
+                ChartLock checks what each role can see. Each team signs in separately, even though this demo uses one Meko account.
               </div>
             </dl>
 
@@ -508,7 +500,7 @@ export function ChartHeader({
                 onClick={() => setConfirmResetOpen(false)}
                 className="inline-flex min-h-[40px] items-center justify-center rounded-[10px] border border-[#CBD0C6] bg-white px-4 py-2 text-[14px] font-medium text-[#28352F] transition-colors hover:bg-[#F7F7F2]"
               >
-                Keep current state
+                Cancel
               </button>
               <button
                 type="button"

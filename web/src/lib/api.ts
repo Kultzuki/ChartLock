@@ -46,12 +46,24 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+export interface Draft {
+  title: string;
+  revision: string;
+  provider: string;
+  entries: { text: string; source: {label: string; excerpt: string; reference: string} }[];
+}
+
 export const api = {
+  ask: (patient: string, session: string, question: string, signal: AbortSignal, check_revision?: string) =>
+    apiFetch<Draft | {current: boolean}>(`/api/patients/${encodeURIComponent(patient)}/assistant`, {
+      method: "POST", cache: "no-store", signal,
+      body: JSON.stringify({question, session_id: session, check_revision}),
+    }),
   health: () => apiFetch<HealthStatus>("/api/health"),
-  login: (username: string) =>
+  login: (username: string, login_key?: string) =>
     apiFetch<{ principal: AuthenticatedPrincipal; mode: RuntimeMode }>(
       "/api/auth/login",
-      { method: "POST", body: JSON.stringify({ username }) }
+      { method: "POST", body: JSON.stringify({ username, login_key }) }
     ),
   me: () =>
     apiFetch<{ principal: AuthenticatedPrincipal; mode: RuntimeMode }>(

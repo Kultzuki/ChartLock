@@ -189,6 +189,32 @@ async fn nebius() -> Result<(), &'static str> {
         "Latency {} ms, input tokens {}, output tokens {} (zero if unreported)",
         result.latency_ms, result.input_tokens, result.output_tokens
     );
+    let c = &result.candidate;
+    let quote = c.later_quote.to_lowercase();
+    let checks = [
+        ("category", c.kind.eq_ignore_ascii_case("reported_reaction")),
+        (
+            "dates",
+            c.earlier_date == docs[0].observed_on && c.later_date == docs[1].observed_on,
+        ),
+        ("classification", c.discrepancy_detected),
+        (
+            "baseline",
+            chartlock_core::detect_nka_baseline(&c.earlier_quote),
+        ),
+        (
+            "attribution",
+            chartlock_core::detect_reported_patient_reaction(&c.later_quote),
+        ),
+        (
+            "substance",
+            !c.substance.is_empty() && quote.contains(&c.substance.to_lowercase()),
+        ),
+        (
+            "manifestation",
+            !c.manifestation.is_empty() && quote.contains(&c.manifestation.to_lowercase()),
+        ),
+    ];
     validate_clinical_extraction(
         "P-101",
         &docs,
@@ -198,7 +224,12 @@ async fn nebius() -> Result<(), &'static str> {
         "diagnostic",
     )
     .map_err(|e| {
-        println!("Validation detail: {e}");
+        println!("Validation class: {:?}", std::mem::discriminant(&e));
+        for (name, ok) in checks {
+            if !ok {
+                println!("Failed field check: {name}");
+            }
+        }
         "Evidence validation failed"
     })?;
     println!("Schema and P-101 evidence validated. No approval or publication.");

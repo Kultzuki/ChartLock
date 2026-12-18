@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-4/regressions");
+const SHOTS_DIR = path.resolve(
+  __dirname,
+  process.env.CHARTLOCK_SHOTS_DIR
+    ? path.join(process.env.CHARTLOCK_SHOTS_DIR, "regressions")
+    : "../../../docs/phase-4-repair/regressions"
+);
 const PRIVATE_MARKER = "PRIVATE-SYNTH-P101-MARKER-7429";
 
 async function assertNoHorizontalOverflow(page: Page, label: string) {
@@ -106,7 +111,7 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   await expect(reviewRegion.getByText("The full visit notes stay private.")).toBeVisible();
 
   // Keyboard toggle for exact canonical JSON & verify byte-for-byte match
-  const inspectSummary = reviewRegion.locator("summary", { hasText: "Inspect exact shared data" });
+  const inspectSummary = reviewRegion.locator("summary", { hasText: "See exactly what is shared" });
   await inspectSummary.focus();
   await page.keyboard.press("Enter");
   await expect(inspectSummary).toBeFocused();
@@ -129,7 +134,7 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
     { times: 1 }
   );
   await page.getByRole("button", { name: "Approve and share" }).click();
-  await expect(page.getByText(/The preview changed/i)).toBeVisible();
+  await expect(page.getByText(/The summary changed/i)).toBeVisible();
   await expect(page.getByText("Delivery status")).toHaveCount(0);
   await fullPageShot(page, "04-clinical-review-1440-full.png");
 
@@ -150,7 +155,7 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   await page.getByRole("button", { name: "Compare notes" }).click();
   await page.getByRole("button", { name: "Review what to share" }).click();
   await page.getByRole("button", { name: "Approve and share" }).click();
-  await expect(page.getByText("Approved. Waiting for sharing to finish.")).toBeVisible();
+  await expect(page.getByText("Approved. Sending the summary to Pharmacy.")).toBeVisible();
 
   const runWorker = (fault: boolean) =>
     spawnSync(path.resolve(__dirname, "../../../target/debug/chartlock-publisher"), ["--once"], {
@@ -173,7 +178,7 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
 
   // Open Activity drawer and capture screenshot
   await page.getByRole("button", { name: "View activity" }).click();
-  const activityDialog = page.getByRole("dialog", { name: "Activity history" });
+  const activityDialog = page.getByRole("dialog", { name: "Recent activity" });
   await expect(activityDialog).toBeVisible();
   await expect(activityDialog.getByRole("list")).toBeVisible();
   await page.screenshot({ path: path.join(SHOTS_DIR, "08-activity-drawer-1440.png") });
@@ -181,10 +186,10 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   await expect(activityDialog).toHaveCount(0);
 
   // Switch to Pharmacy -> fresh check -> Review required
-  await page.getByRole("button", { name: "Check the Pharmacy demo" }).click();
+  await page.getByRole("button", { name: "Open Pharmacy demo" }).click();
   await page.getByRole("button", { name: "Check shared history" }).click();
   await expect(page.getByRole("heading", { name: "Review required" })).toBeVisible();
-  await page.getByText("Supporting rule & receipt details").click();
+  await page.getByText("How this check works").click();
   await expect(page.getByText(/RULE-BETA-LACTAM-V1/).first()).toBeVisible();
   expect(await page.content()).not.toContain(PRIVATE_MARKER);
   await page.screenshot({
@@ -241,10 +246,10 @@ test("Phase 1 redesigned workspace: clinical review, privacy boundary, fresh pha
   await expect(page.getByText("The notes disagree about a possible reaction.")).toBeVisible();
   await page.getByRole("button", { name: "Review what to share" }).click();
   await page.getByRole("button", { name: "Approve and share" }).click();
-  await expect(page.getByText("Approved. Waiting for sharing to finish.")).toBeVisible();
+  await expect(page.getByText("Approved. Sending the summary to Pharmacy.")).toBeVisible();
 
   for (let n = 0; n < 5; n++) expect(runWorker(true)).toBe(1);
-  await expect(page.getByText("Delivery could not be verified.")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("We couldn’t confirm delivery.")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toHaveCount(0);
   await assertNoHorizontalOverflow(page, "360x800 failed");
   await page.screenshot({

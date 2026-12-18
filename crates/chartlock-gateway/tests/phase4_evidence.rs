@@ -295,7 +295,8 @@ fn evaluate_dataset_row(row: &Value) -> chartlock_core::EvidenceEvaluationResult
     let task = row["eval_context"]["task"].as_str().unwrap();
 
     match task {
-        "single_note_reaction_extraction"
+        "clinical_reaction_evidence_review"
+        | "single_note_reaction_extraction"
         | "family_history_rejection"
         | "explicit_negation_preservation"
         | "two_note_discrepancy"
@@ -322,7 +323,7 @@ fn evaluate_dataset_row(row: &Value) -> chartlock_core::EvidenceEvaluationResult
                 .collect();
             evaluate_clinical_notes_evidence(&docs)
         }
-        "pharmacy_beta_lactam_check" => {
+        "pharmacy_allergy_order_review" | "pharmacy_beta_lactam_check" => {
             let order_val = chart["roles"]["pharmacy"]["medication_orders"]
                 .as_array()
                 .unwrap()
@@ -361,7 +362,9 @@ fn evaluate_dataset_row(row: &Value) -> chartlock_core::EvidenceEvaluationResult
                 .unwrap_or_default();
             evaluate_beta_lactam_evidence(&order, fact.as_ref().map(|f| (f, digest.as_str())))
         }
-        "warfarin_nsaid_reconciliation" | "warfarin_statement_conflict" => {
+        "pharmacy_anticoagulant_interaction_review"
+        | "warfarin_nsaid_reconciliation"
+        | "warfarin_statement_conflict" => {
             let orders: Vec<NormalizedMedicationOrder> =
                 chart["roles"]["pharmacy"]["medication_orders"]
                     .as_array()
@@ -407,7 +410,7 @@ fn evaluate_dataset_row(row: &Value) -> chartlock_core::EvidenceEvaluationResult
                     .collect();
             evaluate_warfarin_nsaid_evidence(&orders, &statements)
         }
-        "metformin_baseline_egfr" => {
+        "pharmacy_renal_baseline_review" | "metformin_baseline_egfr" => {
             let as_of =
                 DateTime::parse_from_rfc3339(row["eval_context"]["as_of"].as_str().unwrap())
                     .unwrap()
@@ -561,4 +564,153 @@ fn phase4_dev_cohort_c01_to_c12_and_e01_to_e10_all_pass_against_real_rust_rules(
             }
         }
     }
+}
+
+#[test]
+fn phase4_repair_future_effective_and_impossible_chronology_rejected() {
+    let cutoff: DateTime<Utc> = "2026-10-15T12:00:00Z".parse().unwrap();
+
+    // Impossible chronology: effective_at > issued_at and effective_at > as_of -> INVALID_EVIDENCE
+    let future_effective = NormalizedLabObservation {
+        observation_id: "obs-future-eff".into(),
+        code: "62238-1".into(),
+        display: "eGFR".into(),
+        value: Some(61.0),
+        status: "final".into(),
+        unit: "mL/min/1.73m2".into(),
+        effective_at: "2026-10-20T00:00:00Z".parse().unwrap(),
+        issued_at: cutoff,
+    };
+    let res = evaluate_metformin_baseline_egfr(
+        &[future_effective],
+        cutoff,
+        Some(180),
+        StructuredLookupState::Ok,
+        None,
+    );
+    assert_eq!(res.outcome, EvidenceOutcome::InvalidEvidence);
+
+    // Exact boundary instant: effective_at <= issued_at == as_of -> PRESENT
+    let exact_boundary = NormalizedLabObservation {
+        observation_id: "obs-exact-boundary".into(),
+        code: "62238-1".into(),
+        display: "eGFR".into(),
+        value: Some(61.0),
+        status: "final".into(),
+        unit: "mL/min/1.73m2".into(),
+        effective_at: "2026-10-15T10:00:00Z".parse().unwrap(),
+        issued_at: cutoff,
+    };
+    let res_ok = evaluate_metformin_baseline_egfr(
+        &[exact_boundary],
+        cutoff,
+        Some(180),
+        StructuredLookupState::Ok,
+        None,
+    );
+    assert_eq!(res_ok.outcome, EvidenceOutcome::Present);
+}
+
+#[test]
+fn phase4_repair_warfarin_nsaid_disjoint_intervals_and_certainty() {
+    let date = |m| Some(NaiveDate::from_ymd_opt(2026, m, 1).unwrap());
+
+    // Disjoint intervals with conflicting active flags -> DISCREPANCY (never confirmed overlap Review!)
+    let order_disjoint = NormalizedMedicationOrder {
+        order_id: "a".into(),
+        drug_name: "warfarin".into(),
+        status: "active".into(),
+        authored_on: date(1),
+        start_date: date(1),
+        end_date: date(2),
+    };
+    let stmt_disjoint = NormalizedMedicationStatement {
+        statement_id: "b".into(),
+        drug_name: "ibuprofen".into(),
+        status: "active".into(),
+        effective_start: date(6),
+        effective_end: None,
+        asserted_at: Some("2026-06-01T12:00:00Z".parse().unwrap()),
+        source_label: "synthetic".into(),
+        certainty: "reported".into(),
+    };
+    let res = evaluate_warfarin_nsaid_evidence(&[order_disjoint], &[stmt_disjoint]);
+    assert_eq!(res.outcome, EvidenceOutcome::Discrepancy);
+    assert!(res.human_review_required);
+
+    // Uncertain overlapping NSAID intake -> USE_UNRESOLVED
+    let order_open = NormalizedMedicationOrder {
+        order_id: "c".into(),
+        drug_name: "warfarin".into(),
+        status: "active".into(),
+        authored_on: date(1),
+        start_date: date(1),
+        end_date: None,
+    };
+    let stmt_uncertain = NormalizedMedicationStatement {
+        statement_id: "d".into(),
+        drug_name: "naproxen".into(),
+        status: "active".into(),
+        effective_start: date(6),
+        effective_end: None,
+        asserted_at: Some("2026-06-01T12:00:00Z".parse().unwrap()),
+        source_label: "synthetic".into(),
+        certainty: "uncertain".into(),
+    };
+    let res_unc =
+        evaluate_warfarin_nsaid_evidence(std::slice::from_ref(&order_open), &[stmt_uncertain]);
+    assert_eq!(res_unc.outcome, EvidenceOutcome::UseUnresolved);
+
+    // Confirmed overlapping active warfarin + reported current naproxen -> REVIEW
+    let stmt_active = NormalizedMedicationStatement {
+        statement_id: "e".into(),
+        drug_name: "naproxen".into(),
+        status: "active".into(),
+        effective_start: date(6),
+        effective_end: None,
+        asserted_at: Some("2026-06-01T12:00:00Z".parse().unwrap()),
+        source_label: "synthetic".into(),
+        certainty: "reported_current_use".into(),
+    };
+    let res_rev = evaluate_warfarin_nsaid_evidence(&[order_open], &[stmt_active]);
+    assert_eq!(res_rev.outcome, EvidenceOutcome::Review);
+}
+
+#[test]
+fn phase4_repair_scoped_negation_attribution_and_mixed_statements() {
+    // Direct scoped negation must NOT yield Candidate
+    let neg_doc = make_doc(
+        "neg-1",
+        "demo",
+        "2026-01-01",
+        "Patient reports no reaction to penicillin.",
+    );
+    assert_eq!(
+        evaluate_clinical_notes_evidence(&[neg_doc]).outcome,
+        EvidenceOutcome::NoPatientAssertion
+    );
+
+    // Mixed statement: negated sulfa + positive penicillin rash -> Candidate
+    let mixed_neg_pos = make_doc(
+        "mix-1",
+        "demo",
+        "2026-01-02",
+        "Patient reports no reaction to sulfa, but reports rash after penicillin.",
+    );
+    assert_eq!(
+        evaluate_clinical_notes_evidence(&[mixed_neg_pos]).outcome,
+        EvidenceOutcome::Candidate
+    );
+
+    // Mixed statement: family history + positive personal reaction -> Candidate
+    let mixed_fam_pos = make_doc(
+        "mix-2",
+        "demo",
+        "2026-01-03",
+        "Mother had a rash after penicillin; patient states hives appeared after amoxicillin in 2024.",
+    );
+    assert_eq!(
+        evaluate_clinical_notes_evidence(&[mixed_fam_pos]).outcome,
+        EvidenceOutcome::Candidate
+    );
 }

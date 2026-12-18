@@ -31,7 +31,7 @@ function formatOutcomeTitle(outcome: string): string {
     case "history_unresolved":
       return "History unresolved";
     case "pending_payer_review":
-      return "Pending payer review";
+      return "Waiting for the insurer";
     default:
       return outcome.replaceAll("_", " ");
   }
@@ -93,12 +93,12 @@ export function HistoricalReplayDrawer({
                 }`}
               >
                 <History className="h-3 w-3" strokeWidth={1.9} />
-                {replay?.is_historical ? "Historical — Not current" : "Recorded decision"}
+                {replay?.is_historical ? "Past decision · No longer current" : "Recorded decision"}
               </span>
               {replay && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#E8EFE8] px-2.5 py-0.5 text-[11px] font-medium text-[#34594D]">
                   <ShieldCheck className="h-3 w-3" strokeWidth={1.9} />
-                  No live AI rerun
+                  AI was not run again
                 </span>
               )}
             </div>
@@ -106,7 +106,7 @@ export function HistoricalReplayDrawer({
               id="historical-replay-title"
               className="mt-1.5 text-[18px] font-semibold tracking-[-0.015em] text-[#28352F]"
             >
-              {replay ? formatOutcomeTitle(replay.outcome) : "Historical decision replay"}
+              {replay ? formatOutcomeTitle(replay.outcome) : "Decision details"}
             </h2>
             {replay && (
               <p className="mt-0.5 text-[13px] text-[#53625A]">
@@ -120,7 +120,7 @@ export function HistoricalReplayDrawer({
             ref={closeBtnRef}
             type="button"
             onClick={onClose}
-            aria-label="Close historical replay"
+            aria-label="Close decision details"
             className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[#CBD0C6] bg-white text-[#53625A] transition-colors hover:bg-[#F7F7F2] hover:text-[#28352F]"
           >
             <X className="h-4 w-4" strokeWidth={2} />
@@ -132,7 +132,7 @@ export function HistoricalReplayDrawer({
           {loading ? (
             <div className="flex items-center gap-2.5 rounded-xl border border-[#E3E5DF] bg-[#FAFAF7] p-5 text-[14px] text-[#53625A]">
               <Loader2 className="h-4 w-4 animate-spin text-[#34594D]" strokeWidth={2} />
-              Verifying recorded hashes and loading historical snapshot…
+              Checking the saved decision against its original records…
             </div>
           ) : error ? (
             <div
@@ -141,7 +141,7 @@ export function HistoricalReplayDrawer({
             >
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.9} />
               <div>
-                <p className="font-semibold">Unable to verify historical decision</p>
+                <p className="font-semibold">We couldn’t verify this decision</p>
                 <p className="mt-0.5 text-[13px]">{error}</p>
               </div>
             </div>
@@ -152,15 +152,15 @@ export function HistoricalReplayDrawer({
                 <div className="rounded-xl border border-[#F0C4C4] bg-[#FDF2F2] p-4 text-[13px]">
                   <div className="flex items-center gap-2 font-semibold text-[#A63232]">
                     <AlertTriangle className="h-4 w-4 shrink-0" strokeWidth={1.9} />
-                    Why this decision is now outdated
+                    Why this decision is out of date
                   </div>
                   <p className="mt-1 leading-relaxed text-[#7A2727]">
                     {replay.outdated_reason ??
-                      "An underlying shared fact was withdrawn after a signed clinical correction."}
+                      "A signed correction removed a report used to make this decision."}
                   </p>
                   {replay.outdated_at && (
                     <p className="mt-1.5 text-[12px] text-[#8E3A3A]">
-                      Marked outdated on {formatReadableDate(replay.outdated_at)} at{" "}
+                      Marked out of date on {formatReadableDate(replay.outdated_at)} at{" "}
                       {formatReadableTime(replay.outdated_at)}
                     </p>
                   )}
@@ -169,7 +169,7 @@ export function HistoricalReplayDrawer({
                     {replay.superseded_by_decision_id ? (
                       <span className="font-mono-data">{replay.superseded_by_decision_id}</span>
                     ) : (
-                      <span>Awaiting revised decision after verification</span>
+                      <span>Waiting for a new decision</span>
                     )}
                   </div>
                 </div>
@@ -190,19 +190,19 @@ export function HistoricalReplayDrawer({
               {/* Key Provenance Summary */}
               <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="rounded-[10px] border border-[#EFEFE9] bg-[#FAFAF7] p-3">
-                  <dt className="text-[12px] font-medium text-[#6E7D75]">Rule applied</dt>
+                  <dt className="text-[12px] font-medium text-[#6E7D75]">Check used</dt>
                   <dd className="mt-0.5 font-mono-data text-[13px] font-semibold text-[#28352F]">
                     {replay.rule_id} v{replay.rule_version}
                   </dd>
                 </div>
                 <div className="rounded-[10px] border border-[#EFEFE9] bg-[#FAFAF7] p-3">
-                  <dt className="text-[12px] font-medium text-[#6E7D75]">Shared fact used</dt>
+                  <dt className="text-[12px] font-medium text-[#6E7D75]">Shared information used</dt>
                   <dd className="mt-0.5 font-mono-data text-[13px] font-semibold text-[#28352F]">
                     {replay.fact_id ? `${replay.fact_id} (v${replay.fact_version})` : "None"}
                   </dd>
                 </div>
                 <div className="rounded-[10px] border border-[#EFEFE9] bg-[#FAFAF7] p-3">
-                  <dt className="text-[12px] font-medium text-[#6E7D75]">Disclosure approved by</dt>
+                  <dt className="text-[12px] font-medium text-[#6E7D75]">Sharing approved by</dt>
                   <dd className="mt-0.5 text-[13px] font-semibold text-[#28352F]">
                     {replay.approved_by ?? "Not applicable"}
                   </dd>
@@ -217,10 +217,10 @@ export function HistoricalReplayDrawer({
                   <dt className="text-[12px] font-medium text-[#1F6E4A]">Record verification</dt>
                   <dd className="mt-0.5 inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#1F6E4A]">
                     <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.9} />
-                    Stored hashes verified
+                    Saved record checked for changes
                   </dd>
                   <dd className="mt-0.5 text-[11px] text-[#1F6E4A]/80">
-                    0 model calls · 0 fresh lookups
+                    No new searches or AI requests
                   </dd>
                 </div>
               </dl>
@@ -229,7 +229,7 @@ export function HistoricalReplayDrawer({
               {replay.source_documents.length > 0 && (
                 <div className="space-y-2">
                   <h3 className="text-[13px] font-semibold text-[#28352F]">
-                    Medical record versions used
+                    Records used at the time
                   </h3>
                   <ul className="space-y-2">
                     {replay.source_documents.map((doc) => (
@@ -248,7 +248,7 @@ export function HistoricalReplayDrawer({
                         </div>
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#EDF7F1] px-2 py-0.5 text-[11px] font-semibold text-[#1F6E4A]">
                           <FileCheck2 className="h-3 w-3" strokeWidth={1.9} />
-                          SHA-256 ok
+                          File checked
                         </span>
                       </li>
                     ))}
@@ -259,24 +259,24 @@ export function HistoricalReplayDrawer({
               {/* Progressive Disclosure: Technical Evidence & Hashes */}
               <details className="rounded-[10px] border border-[#E3E5DF] bg-[#F7F7F2] p-3.5 text-[12px] text-[#53625A]">
                 <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-[#34594D]">
-                  <span>Technical evidence, dependencies &amp; hashes</span>
+                  <span>Technical details and linked records</span>
                   <ChevronDown className="h-4 w-4 shrink-0" strokeWidth={1.8} />
                 </summary>
                 <dl className="mt-3 space-y-1.5 border-t border-[#E3E5DF] pt-3 font-mono-data text-[11px]">
                   <div>Decision ID: {replay.decision_id}</div>
-                  {replay.publication_id && <div>Publication ID: {replay.publication_id}</div>}
+                  {replay.publication_id && <div>Delivery ID: {replay.publication_id}</div>}
                   {replay.fact_digest && (
-                    <div className="break-all">Fact SHA-256: {replay.fact_digest}</div>
+                    <div className="break-all">Report fingerprint (SHA-256): {replay.fact_digest}</div>
                   )}
                   {replay.artifact_sha256 && (
-                    <div className="break-all">Artifact SHA-256: {replay.artifact_sha256}</div>
+                    <div className="break-all">File fingerprint (SHA-256): {replay.artifact_sha256}</div>
                   )}
                   {replay.approval_policy_version && (
                     <div>Policy: {replay.approval_policy_version}</div>
                   )}
                   {replay.dependencies.length > 0 && (
                     <div className="pt-1">
-                      Dependencies:{" "}
+                      Linked records:{" "}
                       {replay.dependencies
                         .map((d) =>
                           d.depends_on_decision_id

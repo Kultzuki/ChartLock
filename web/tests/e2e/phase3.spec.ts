@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-4/regressions");
+const SHOTS_DIR = path.resolve(
+  __dirname,
+  process.env.CHARTLOCK_SHOTS_DIR
+    ? path.join(process.env.CHARTLOCK_SHOTS_DIR, "regressions")
+    : "../../../docs/phase-4-repair/regressions"
+);
 const PRIVATE_MARKER_P101 = "PRIVATE-SYNTH-P101-MARKER-7429";
 const PRIVATE_MARKER_P102 = "PRIVATE-SYNTH-P102-MARKER-9183";
 
@@ -102,14 +107,14 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Clinical" })
     .click();
-  await page.getByRole("button", { name: "Save clinical handoff" }).click();
+  await page.getByRole("button", { name: "Save handoff note" }).click();
   await expect(page.getByText("Handoff saved and verified")).toBeVisible();
-  await page.getByRole("button", { name: "Load signed addendum" }).click();
+  await page.getByRole("button", { name: "Load signed correction" }).click();
   await page.getByRole("button", { name: "Review correction" }).click();
-  await page.getByRole("button", { name: "Approve withdrawal" }).click();
+  await page.getByRole("button", { name: "Approve removal" }).click();
   expect(runWorker()).toBe(0);
   await expect(
-    page.getByRole("heading", { name: "Earlier report withdrawn from shared care" })
+    page.getByRole("heading", { name: "Pharmacy can no longer use the earlier report" })
   ).toBeVisible({ timeout: 15_000 });
 
   // Pharmacy re-checks after withdrawal -> Earlier report withdrawn
@@ -119,7 +124,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .click();
   await page.getByRole("button", { name: "Check shared history" }).click();
   await expect(
-    page.getByRole("heading", { name: "Earlier report withdrawn · History unresolved" })
+    page.getByRole("heading", { name: "Earlier report removed · History still unclear" })
   ).toBeVisible();
 
   // Clinical saves revised handoff
@@ -127,7 +132,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Clinical" })
     .click();
-  await page.getByRole("button", { name: "Prepare revised handoff" }).click();
+  await page.getByRole("button", { name: "Prepare updated handoff" }).click();
   await expect(page.getByText("Revised handoff saved and verified")).toBeVisible();
 
   // 2. Switch to similar-name control P-102 (Priya V. Sharma) -> family history only, completely unaffected by P-101!
@@ -138,7 +143,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   await expect(page.getByRole("heading", { name: "Priya V. Sharma" })).toBeVisible();
   await expect(page.getByText("Similar-name control · Family history only")).toHaveCount(0);
   await expect(page.getByText("Born 4 Nov 1986")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Load signed addendum" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Load signed correction" })).toHaveCount(0);
   expect(await page.content()).not.toContain(PRIVATE_MARKER_P101);
   expect(await page.content()).not.toContain(PRIVATE_MARKER_P102);
 
@@ -154,7 +159,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   // Compare notes on P-102 -> family history MUST NOT become a personal reaction or shared-care proposal
   await page.getByRole("button", { name: "Compare notes" }).click();
   await expect(
-    page.getByText("No personal reaction found — family history only")
+    page.getByText("The reaction was reported for a family member")
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve and share" })).toHaveCount(0);
   await assertNoHorizontalOverflow(page, "1440 P-102 clinical control");
@@ -217,17 +222,17 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   // 3. Ordinary Billing user opening Access Comparison sees ONLY the authorization gate (zero privileged data!)
   await page
     .getByRole("navigation", { name: "Primary sections" })
-    .getByRole("button", { name: "Access comparison" })
+    .getByRole("button", { name: "Compare roles" })
     .click();
   await expect(
     page.getByRole("heading", { name: "Compare Clinical, Pharmacy, and Billing side by side" })
   ).toBeVisible();
-  await expect(page.getByText("3 distinct server sessions")).toHaveCount(0);
+  await expect(page.getByText("3 separate sign-ins")).toHaveCount(0);
   expect(await page.content()).not.toContain(PRIVATE_MARKER_P101);
 
-  // Start privileged local comparison (explicit server session switch to demo_comparator)
-  await page.getByRole("button", { name: "Start privileged local comparison" }).click();
-  await expect(page.getByText("3 distinct server sessions")).toBeVisible({ timeout: 10_000 });
+  // Start read-only comparison (explicit server session switch to demo_comparator)
+  await page.getByRole("button", { name: "Start read-only comparison" }).click();
+  await expect(page.getByText("3 separate sign-ins")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("Clinical reads: 0").first()).toBeVisible();
   await expect(page.getByText("Meko calls: 0").first()).toBeVisible();
   const cmp101Html = await page.content();
@@ -241,7 +246,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .getByRole("navigation", { name: "Select synthetic patient" })
     .getByRole("button", { name: /Priya V\. Sharma/i })
     .click();
-  await expect(page.getByText("Gateway · Blocked (403 · G09)")).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Access check · Blocked (403 · G09)")).toBeVisible({ timeout: 10_000 });
   await expect(page.getByText("CLM-102-4419")).toBeVisible();
   await assertNoHorizontalOverflow(page, "1440 Access Comparison P-102");
   await fullPageShot(page, "p3-03-access-comparison-p102-1440.png");
@@ -262,7 +267,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
 
   // 4. Decision Timeline (Clinical on P-101: snapshots, unaffected P-102 control, artifact download, historical replay)
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole("button", { name: "Return to Clinical workspace" }).click();
+  await page.getByRole("button", { name: "Back to patient chart" }).click();
   await expect(page.getByRole("heading", { name: "Priya V. Sharma" })).toBeVisible({ timeout: 10_000 });
   await page
     .getByRole("navigation", { name: "Select synthetic patient" })
@@ -271,30 +276,30 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   await expect(page.getByRole("heading", { name: "Priya Sharma" })).toBeVisible({ timeout: 10_000 });
   await page
     .getByRole("navigation", { name: "Primary sections" })
-    .getByRole("button", { name: "Decision timeline" })
+    .getByRole("button", { name: "Decisions" })
     .click();
 
   await expect(
-    page.getByRole("heading", { name: /Decision timeline · Priya Sharma/i })
+    page.getByRole("heading", { name: /Decisions · Priya Sharma/i })
   ).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText("Recorded history · No live AI rerun")).toBeVisible();
-  await expect(page.getByText(/Unaffected control · Priya V\. Sharma \(P-102\)/i)).toBeVisible();
+  await expect(page.getByText("Saved history · AI was not run again")).toBeVisible();
+  await expect(page.getByText(/What stayed the same · Priya V\. Sharma \(P-102\)/i)).toBeVisible();
   await expect(
-    page.getByText("Meko memory · Local fixture (no cloud trace)").first()
+    page.getByText("Offline demo · Saved locally").first()
   ).toBeVisible();
 
   // Switch through all 3 snapshots (Before sharing, After sharing, After correction)
   const snapTabs = page.getByRole("tablist", { name: "Timeline snapshots" });
   await snapTabs.getByRole("tab", { name: "Before sharing" }).click();
-  await expect(page.getByText("Historical snapshot")).toBeVisible();
+  await expect(page.getByText("Earlier stage")).toBeVisible();
   await snapTabs.getByRole("tab", { name: "After sharing" }).click();
   await expect(page.getByText(/Review required/i).first()).toBeVisible();
   await snapTabs.getByRole("tab", { name: "After correction" }).click();
   await expect(page.getByText(/Signed addendum withdrew earlier report/i)).toBeVisible();
 
   // G04 positive control in UI: Verify & open clinical artifact
-  await page.getByRole("button", { name: /Verify & open artifact/i }).first().click();
-  await expect(page.getByText(/SHA-256 verified:/i)).toBeVisible();
+  await page.getByRole("button", { name: /Check and open file/i }).first().click();
+  await expect(page.getByText(/File fingerprint \(SHA-256\):/i).first()).toBeVisible();
   const timelineHtml = await page.content();
   expect(timelineHtml).not.toContain(PRIVATE_MARKER_P101);
   expect(timelineHtml).not.toContain("CLM-101-8842");
@@ -320,9 +325,9 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .getByRole("button", { name: "Billing" })
     .click();
   await expect(
-    page.getByRole("heading", { name: /Decision timeline · Priya Sharma/i })
+    page.getByRole("heading", { name: /Decisions · Priya Sharma/i })
   ).toBeVisible();
-  await expect(page.getByText("Gateway · Blocked before retrieval").first()).toBeVisible();
+  await expect(page.getByText("Blocked before opening the record").first()).toBeVisible();
   const billingTlHtml = await page.content();
   expect(billingTlHtml).not.toContain(PRIVATE_MARKER_P101);
   expect(billingTlHtml).not.toContain("Emergency Department Intake Note");
@@ -334,14 +339,14 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
     .filter({ visible: true })
     .first()
     .click();
-  await page.getByRole("menuitem", { name: /Test P-101-only doctor \(G09\)/i }).click();
+  await page.getByRole("menuitem", { name: /Switch to doctor for P-101 only/i }).click();
   await expect(page.getByText("Dr. Rohan Deshmukh, MD")).toBeVisible({ timeout: 10_000 });
   const patientButtons = page
     .getByRole("navigation", { name: "Select synthetic patient" })
     .getByRole("button");
   await expect(patientButtons).toHaveCount(1);
   await expect(patientButtons.first()).toContainText("P-101");
-  await expect(page.getByText(/Unaffected control · Priya V\. Sharma/i)).toHaveCount(0);
+  await expect(page.getByText(/What stayed the same · Priya V\. Sharma/i)).toHaveCount(0);
   const g09Status = await page.evaluate(async (apiUrl) => {
     const res = await fetch(`${apiUrl}/api/clinical/patients/P-102/workspace`, {
       credentials: "include",
@@ -358,7 +363,7 @@ test("Phase 3: P-102 similar-name control, G09-G16 governance, Access Comparison
   await expect(page.getByText("Dr. Meera Nair, MD")).toBeVisible({ timeout: 10_000 });
   await page
     .getByRole("navigation", { name: "Primary sections" })
-    .getByRole("button", { name: "Care workspace" })
+    .getByRole("button", { name: "Patient chart" })
     .click();
   await expect(page.getByRole("heading", { name: "Priya Sharma" })).toBeVisible();
 

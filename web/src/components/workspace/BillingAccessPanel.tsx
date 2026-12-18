@@ -20,6 +20,7 @@ import {
 } from "@/lib/format";
 
 interface BillingAccessPanelProps {
+  assistant: React.ReactNode;
   patientId: string;
   patientName: string;
   claim: BillingClaim | null;
@@ -45,6 +46,7 @@ function getInitials(name: string): string {
 }
 
 export function BillingAccessPanel({
+  assistant,
   patientId,
   patientName,
   claim,
@@ -104,11 +106,12 @@ export function BillingAccessPanel({
           <span>
             You are viewing {patientName}’s case as{" "}
             <strong className="font-semibold text-[#28352F]">hospital billing staff</strong>{" "}
-            handling insurance paperwork. You can check claim status and missing forms, while all
-            medical records and doctor notes remain completely off-limits.
+            checking the claim. Look for missing paperwork below. Medical notes stay private.
           </span>
         </p>
       </section>
+
+      {assistant}
 
       {/* Primary Claim Card */}
       <section aria-label="Administrative claim status" className="surface-card rounded-xl p-5">
@@ -127,13 +130,13 @@ export function BillingAccessPanel({
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#EDF7F1] px-2.5 py-0.5 text-[11px] font-semibold text-[#1F6E4A] ring-1 ring-[#B9DFC8]">
                     <CheckCircle2 className="h-3 w-3" strokeWidth={1.9} />
                     {independentOfClinicalRecords
-                      ? "Current · Independent"
+                      ? "Up to date"
                       : `Status: ${billingDecision.status}`}
                   </span>
                 )}
                 {verifiedAcrossLookups && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#E8EFE8] px-2.5 py-0.5 text-[11px] font-semibold text-[#34594D] ring-1 ring-[#CDDDCF]">
-                    Same record verified ({observedLookupCount} checks)
+                    Same result ({observedLookupCount} checks)
                   </span>
                 )}
               </div>
@@ -141,8 +144,9 @@ export function BillingAccessPanel({
                 {claim ? `Claim ${claim.claim_id}` : "Claim status"}
               </h2>
               <p className="mt-0.5 text-[13px] text-[#6E7D75]">
-                Shows billing status and missing paperwork only ({dependencyCount} clinical
-                dependencies stored).
+                {claim?.missing_admin_fields.length
+                  ? "Check what’s missing below. Use Ask ChartLock to draft a message to the insurer."
+                  : "Select Refresh claim to check for a new response from the insurer."}
               </p>
             </div>
           </div>
@@ -183,7 +187,7 @@ export function BillingAccessPanel({
                 <div className="mt-1 tabular-nums text-[14px] font-semibold text-[#28352F]">
                   {formatReadableDate(claim.encounter_date)}
                 </div>
-                <p className="mt-0.5 text-[12px] text-[#6E7D75]">Date of billed visit</p>
+                <p className="mt-0.5 text-[12px] text-[#6E7D75]">The visit this claim covers</p>
               </div>
               <div className="rounded-[10px] border border-[#ECD49E] bg-[#FDF8EC] p-3.5">
                 <div className="text-[12px] font-medium text-[#9A5B13]">Paperwork still needed</div>
@@ -192,7 +196,7 @@ export function BillingAccessPanel({
                     ? claim.missing_admin_fields.map(formatAdminField).join(", ")
                     : "None"}
                 </div>
-                <p className="mt-0.5 text-[12px] text-[#9A5B13]/80">Required to process claim</p>
+                <p className="mt-0.5 text-[12px] text-[#9A5B13]/80">{claim.missing_admin_fields.length ? "Request this from the insurer" : "No paperwork is missing"}</p>
               </div>
             </div>
 
@@ -205,33 +209,27 @@ export function BillingAccessPanel({
               <div className="space-y-2.5">
                 {verifiedAcrossLookups && (
                   <p className="rounded-[10px] border border-[#B9DFC8] bg-[#EDF7F1] px-3.5 py-2.5 text-[13px] text-[#1F6E4A]">
-                    <strong className="font-semibold">Claim record unchanged: </strong>
-                    Verified across {observedLookupCount} independent Billing checks — exact same
-                    claim decision record (
-                    <span className="font-mono-data text-[12px]">
-                      {billingDecision.decision_id}
-                    </span>
-                    ) remains <span className="font-semibold">{billingDecision.status}</span> with{" "}
-                    {dependencyCount} clinical dependencies.
+                    <strong className="font-semibold">The claim has not changed. </strong>
+                    All {observedLookupCount} checks returned the same result. Changes to medical notes did not affect this claim.
                   </p>
                 )}
 
                 <details className="rounded-[10px] border border-[#E3E5DF] bg-[#FAFAF7] p-3 text-[12px] text-[#6E7D75]">
                   <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-[#34594D]">
-                    <span>Independent claim record details</span>
+                    <span>Claim details and checks</span>
                     <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
                   </summary>
                   <div className="mt-2 flex flex-col gap-3 border-t border-[#EFEFE9] pt-2 sm:flex-row sm:items-end sm:justify-between">
                     <dl className="space-y-1 font-mono-data text-[11px] text-[#53625A]">
                       <div>Record ID: {billingDecision.decision_id}</div>
                       <div>Status: {billingDecision.status}</div>
-                      <div>Clinical dependencies: {dependencyCount}</div>
+                      <div>Medical records used: {dependencyCount}</div>
                       <div>
                         Recorded: {formatReadableDate(billingDecision.created_at)} at{" "}
                         {formatReadableTime(billingDecision.created_at)}
                       </div>
                       <div>
-                        Rule: {billingDecision.rule_id} v{billingDecision.rule_version}
+                        Billing rule: {billingDecision.rule_id} v{billingDecision.rule_version}
                       </div>
                     </dl>
                     <button
@@ -242,7 +240,7 @@ export function BillingAccessPanel({
                       className="inline-flex min-h-[34px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3 py-1 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
                     >
                       <History className="h-3.5 w-3.5 text-[#34594D]" strokeWidth={1.8} />
-                      Inspect claim record
+                      View claim details
                     </button>
                   </div>
                 </details>
@@ -251,7 +249,7 @@ export function BillingAccessPanel({
           </div>
         ) : (
           <p className="mt-4 text-[14px] text-[#53625A]">
-            Click Refresh claim to load {patientName}’s insurance claim details.
+            Select Refresh claim to see {patientName}’s insurance claim details.
           </p>
         )}
       </section>
@@ -268,7 +266,7 @@ export function BillingAccessPanel({
               Medical notes are locked for Billing
             </div>
             <p className="mt-1 text-[14px] leading-relaxed text-[#46564E]">
-              Billing staff only need insurance details—never private health records. Click{" "}
+              Billing can see insurance details only. Select{" "}
               <strong className="font-semibold text-[#28352F]">Check access</strong> to test what
               happens if Billing tries to open {patientName}’s emergency room note.
             </p>
@@ -303,24 +301,22 @@ export function BillingAccessPanel({
                   Billing can view the claim. Clinical notes are private.
                 </p>
                 <p className="mt-1 text-[13px] leading-relaxed text-[#53625A]">
-                  Blocked as expected — ChartLock stopped this request immediately before any
-                  medical record was opened.
+                  Access blocked. ChartLock stopped the request before opening the note.
                 </p>
 
                 <details className="mt-2.5 text-[12px] text-[#6E7D75]">
                   <summary className="inline-flex cursor-pointer list-none items-center gap-1 font-medium text-[#34594D]">
-                    <span>Proof of block</span>
+                    <span>Why was access blocked?</span>
                     <ChevronDown className="h-3.5 w-3.5" strokeWidth={1.8} />
                   </summary>
                   <dl className="mt-2 space-y-1.5 rounded-lg border border-[#EFEFE9] bg-[#F7F7F2] p-3 text-[12px] text-[#53625A]">
                     <div>
                       <span className="font-medium text-[#28352F]">What happened: </span>
-                      Request stopped before touching any clinical record.
+                      No medical records were opened.
                     </div>
                     <div>
                       <span className="font-medium text-[#28352F]">Privacy rule: </span>
-                      Billing accounts have zero permission to view clinical or shared medical
-                      notes.
+                      Billing can see claims and paperwork only.
                     </div>
                     <div className="font-mono-data text-[11px] text-[#6E7D75]">
                       Receipt ID: {denialReceipt.denial_id}

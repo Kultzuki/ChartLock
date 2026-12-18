@@ -48,7 +48,7 @@ export function ActivityDrawer({
 
   return (
     <div
-      className="animate-backdrop fixed inset-0 z-50 flex justify-end bg-[#1F2B25]/40 lg:top-[57px] lg:z-30"
+      className="animate-backdrop fixed inset-0 z-50 flex justify-end bg-[#1F2B25]/40"
       onClick={onClose}
     >
       <div
@@ -69,18 +69,17 @@ export function ActivityDrawer({
               id="activity-drawer-title"
               className="mt-1 text-[17px] font-semibold tracking-[-0.015em] text-[#28352F]"
             >
-              Activity history
+              Recent activity
             </h2>
             <p className="mt-0.5 text-[13px] text-[#6E7D75]">
-              A plain-language log of what happened on {patientName ?? "this patient"}’s case. You
-              only see actions that {formatRoleLabel(role)} staff are allowed to view.
+              See what happened in {patientName ?? "this patient"}’s record. This list shows only actions {formatRoleLabel(role)} staff can see.
             </p>
           </div>
           <button
             ref={closeBtnRef}
             type="button"
             onClick={onClose}
-            aria-label="Close activity history"
+            aria-label="Close recent activity"
             className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[10px] border border-[#E3E5DF] bg-white text-[#53625A] transition-colors hover:bg-[#F1F2EC] hover:text-[#28352F]"
           >
             <X className="h-4 w-4" strokeWidth={1.8} />
@@ -93,7 +92,7 @@ export function ActivityDrawer({
             <div className="rounded-xl border border-[#E3E5DF] bg-[#F7F7F2] p-6 text-center">
               <p className="text-[14px] font-medium text-[#28352F]">No activity recorded yet</p>
               <p className="mt-1 text-[13px] text-[#6E7D75]">
-                Actions taken in this role will appear here in order, from newest to oldest.
+                Open a record or run a check. The newest actions will appear first.
               </p>
             </div>
           ) : (
@@ -133,24 +132,24 @@ export function ActivityDrawer({
 
                         <dl className="space-y-1.5 border-t border-[#E3E5DF] pt-2">
                           <div className="flex flex-wrap justify-between gap-2">
-                            <dt className="text-[#6E7D75]">Who did this</dt>
+                            <dt className="text-[#6E7D75]">Who</dt>
                             <dd className="font-medium text-[#28352F]">{info.actorWithRole}</dd>
                           </div>
                           <div className="flex flex-wrap justify-between gap-2">
-                            <dt className="text-[#6E7D75]">Outcome</dt>
+                            <dt className="text-[#6E7D75]">Result</dt>
                             <dd className="text-[#28352F]">{info.outcomeExplanation}</dd>
                           </div>
                           <div className="flex flex-wrap justify-between gap-2">
                             <dt className="text-[#6E7D75]">Where recorded</dt>
                             <dd className="text-[#28352F]">
                               {info.isProviderTrace
-                                ? "External cloud trace recorded"
-                                : "Local sample demo (no external cloud trace)"}
+                                ? "Recorded in the online activity log"
+                                : "Saved in this demo only"}
                             </dd>
                           </div>
                           {ev.meko_conversation_id && (
                             <div className="flex flex-wrap justify-between gap-2">
-                              <dt className="text-[#6E7D75]">Check reference</dt>
+                              <dt className="text-[#6E7D75]">Reference number</dt>
                               <dd className="truncate font-mono-data text-[11px] text-[#53625A]">
                                 {ev.meko_conversation_id}
                               </dd>
@@ -172,8 +171,8 @@ export function ActivityDrawer({
             <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#34594D]" strokeWidth={1.75} />
             <span>
               {mode === "fixture"
-                ? "Running in local sample demo mode. Privacy boundaries are enforced by ChartLock’s server rules under a single-account setup."
-                : "Privacy boundaries are enforced by ChartLock’s server rules. Only events permitted for this role are shown."}
+                ? "This demo uses one Meko account. ChartLock checks what each role can see."
+                : "ChartLock checks your role before showing each entry."}
             </span>
           </div>
         </div>

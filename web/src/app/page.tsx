@@ -1,6 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { History, LayoutGrid, LogOut, ShieldCheck, UserCheck, Users } from "lucide-react";
+import { Assistant } from "@/components/workspace/Assistant";
 import { API_BASE, api } from "@/lib/api";
 import type {
   AccessComparisonView as AccessComparisonData,
@@ -20,9 +22,10 @@ import type {
   ProgressEvent,
   VerifiedArtifactDownload,
 } from "@/lib/types";
-import { extractKeyVisitPassage } from "@/lib/format";
+import { extractKeyVisitPassage, formatRoleLabel } from "@/lib/format";
 import { AccessComparisonView } from "@/components/workspace/AccessComparisonView";
 import { ActivityDrawer } from "@/components/workspace/ActivityDrawer";
+import { LoginScreen } from "@/components/workspace/LoginScreen";
 import { BillingAccessPanel } from "@/components/workspace/BillingAccessPanel";
 import { ChartHeader } from "@/components/workspace/ChartHeader";
 import { ClinicalWorkspace } from "@/components/workspace/ClinicalWorkspace";
@@ -30,6 +33,15 @@ import { DecisionTimelineView } from "@/components/workspace/DecisionTimelineVie
 import { HistoricalReplayDrawer } from "@/components/workspace/HistoricalReplayDrawer";
 import { PharmacyReviewPanel } from "@/components/workspace/PharmacyReviewPanel";
 import { SourceNoteDrawer } from "@/components/workspace/SourceNoteDrawer";
+
+function explainFailure(error: unknown, fallback: string) {
+  const status = (error as {status?: number} | null)?.status;
+  if (status === 401) return "Your sign-in expired. Refresh this page and sign in again.";
+  if (status === 403) return "Your role cannot do that for this patient. Check My access or choose another patient.";
+  if (status === 409) return "The record changed. Refresh the page and review the latest version before trying again.";
+  if (error instanceof TypeError) return "We lost the connection to ChartLock. Check your connection and refresh the page.";
+  return fallback;
+}
 
 export default function ChartLockWorkspacePage() {
   const [health, setHealth] = useState<HealthStatus | null>(null);
@@ -175,7 +187,7 @@ export default function ChartLockWorkspacePage() {
                 currentLoad === loadSeq.current
               ) {
                 setComparisonError(
-                  err instanceof Error ? err.message : "Could not load access comparison"
+                  explainFailure(err, "We couldn’t compare the roles. Open Compare roles again.")
                 );
               }
             } finally {
@@ -213,7 +225,7 @@ export default function ChartLockWorkspacePage() {
               currentLoad === loadSeq.current
             ) {
               setTimelineError(
-                err instanceof Error ? err.message : "Could not load decision timeline"
+                explainFailure(err, "We couldn’t load the history. Open Decisions again.")
               );
             }
           } finally {
@@ -254,7 +266,7 @@ export default function ChartLockWorkspacePage() {
         setTimelineData(null);
         setEvidenceChecks(null);
         setAuditEvents([]);
-        setApiError(err instanceof Error ? err.message : "Failed to load workspace");
+        setApiError(explainFailure(err, "We couldn’t load this patient’s record. Refresh the page to try again."));
       }
     },
     []
@@ -274,10 +286,8 @@ export default function ChartLockWorkspacePage() {
           const res = await api.me();
           activePrincipal = res.principal;
         } catch {
-          if (status.mode !== "fixture") {
-            throw new Error(
-              "Connected sign-in is disabled until trusted authentication is configured."
-            );
+          if (status.mode !== "fixture" || !status.test_instance) {
+            return;
           }
           const res = await api.login("clinician_1");
           activePrincipal = res.principal;
@@ -296,9 +306,7 @@ export default function ChartLockWorkspacePage() {
       } catch (err) {
         if (!cancelled) {
           setApiError(
-            err instanceof Error
-              ? err.message
-              : "Could not reach ChartLock API at " + API_BASE
+            explainFailure(err, "We couldn’t open ChartLock. Check that the app is running and refresh this page.")
           );
         }
       } finally {
@@ -355,7 +363,7 @@ export default function ChartLockWorkspacePage() {
     const timer = setInterval(() => {
       if (--remaining === 0) {
         clearInterval(timer);
-        setApiError("Sharing is still finishing. Refresh the workspace to check again.");
+        setApiError("Sharing is taking longer than usual. Refresh the page to check delivery.");
         return;
       }
       void loadForIdentity("clinical", selectedPatientId, "workspace");
@@ -405,7 +413,7 @@ export default function ChartLockWorkspacePage() {
       await loadForIdentity(res.principal.role, nextPatient, nextScreen);
     } catch (err) {
       if (switchEpoch !== sessionEpoch.current) return;
-      setApiError(err instanceof Error ? err.message : "Could not switch demo role");
+      setApiError(explainFailure(err, "We couldn’t switch roles. Try signing in again."));
     } finally {
       if (switchSeq === switchSeqRef.current) {
         setSwitchingRole(false);
@@ -476,7 +484,7 @@ export default function ChartLockWorkspacePage() {
       }
     } catch (err) {
       if (resetEpoch !== sessionEpoch.current) return;
-      setApiError(err instanceof Error ? err.message : "Could not restart demo");
+      setApiError(explainFailure(err, "We couldn’t restart the demo. Refresh the page and try again."));
     } finally {
       if (resetEpoch === sessionEpoch.current) {
         setResetting(false);
@@ -496,9 +504,9 @@ export default function ChartLockWorkspacePage() {
       await loadForIdentity("clinical", reqPatient, "workspace");
     } catch (err) {
       if (reqEpoch !== sessionEpoch.current) return;
-      const msg = err instanceof Error ? err.message : "Could not compare notes";
-      if (msg.toLowerCase().includes("family history only")) {
-        setNoPatientAssertionNotice(msg);
+      const msg = explainFailure(err, "We couldn’t compare the notes. Try Compare notes again.");
+      if (err instanceof Error && err.message.toLowerCase().includes("family history only")) {
+        setNoPatientAssertionNotice("The reaction belongs to a family member. No warning was created for this patient. Check the original note below.");
         await loadForIdentity("clinical", reqPatient, "workspace");
       } else {
         setDecisionError(msg);
@@ -532,10 +540,10 @@ export default function ChartLockWorkspacePage() {
       if ((err as { status?: number }).status === 409) {
         await loadForIdentity("clinical", reqPatient, "workspace");
         setDecisionError(
-          "The preview changed before your decision was saved. Check the refreshed details before deciding."
+          "The summary changed. Check the latest version before deciding."
         );
       } else {
-        setDecisionError(err instanceof Error ? err.message : "Could not save decision");
+        setDecisionError(explainFailure(err, "We couldn’t save your choice. Check the latest summary and try again."));
       }
     } finally {
       if (reqEpoch === sessionEpoch.current) {
@@ -555,7 +563,7 @@ export default function ChartLockWorkspacePage() {
       await loadForIdentity("clinical", reqPatient, "workspace");
     } catch (err) {
       if (reqEpoch !== sessionEpoch.current) return;
-      setDecisionError(err instanceof Error ? err.message : "Could not save clinical handoff");
+      setDecisionError(explainFailure(err, "We couldn’t save the handoff. Check the latest Pharmacy result and try again."));
     } finally {
       if (reqEpoch === sessionEpoch.current) {
         setCreatingHandoff(false);
@@ -574,7 +582,7 @@ export default function ChartLockWorkspacePage() {
       await loadForIdentity("clinical", reqPatient, "workspace");
     } catch (err) {
       if (reqEpoch !== sessionEpoch.current) return;
-      setDecisionError(err instanceof Error ? err.message : "Could not load signed addendum");
+      setDecisionError(explainFailure(err, "We couldn’t load the signed correction. Try again."));
     } finally {
       if (reqEpoch === sessionEpoch.current) {
         setLoadingAddendum(false);
@@ -593,7 +601,7 @@ export default function ChartLockWorkspacePage() {
       await loadForIdentity("clinical", reqPatient, "workspace");
     } catch (err) {
       if (reqEpoch !== sessionEpoch.current) return;
-      setDecisionError(err instanceof Error ? err.message : "Could not prepare withdrawal");
+      setDecisionError(explainFailure(err, "We couldn’t prepare the correction. Check the latest note and try again."));
     } finally {
       if (reqEpoch === sessionEpoch.current) {
         setProposingCorrection(false);
@@ -629,7 +637,7 @@ export default function ChartLockWorkspacePage() {
       ) {
         return;
       }
-      setReplayError(err instanceof Error ? err.message : "Could not verify historical decision");
+      setReplayError(explainFailure(err, "We couldn’t check this decision. Close it and try again."));
     } finally {
       if (reqEpoch === sessionEpoch.current && reqSeq === replaySeq.current) {
         setReplayLoading(false);
@@ -687,11 +695,11 @@ export default function ChartLockWorkspacePage() {
       if ((err as { status?: number }).status === 409) {
         await loadForIdentity("pharmacy", reqPatient, "workspace");
         setApiError(
-          "Shared history changed while your check was running. Review the refreshed status below."
+          "The record changed during the check. Review the latest result below."
         );
       } else {
         setApiError(
-          "Shared history is unavailable right now. Try checking again when the source responds."
+          "Shared warnings are unavailable. Try checking again in a moment."
         );
       }
     } finally {
@@ -725,7 +733,7 @@ export default function ChartLockWorkspacePage() {
       setAuditEvents(audit.events);
     } catch (err) {
       if (!isAbortError(err) && reqEpoch === sessionEpoch.current) {
-        setApiError(err instanceof Error ? err.message : "Could not refresh claim status");
+        setApiError(explainFailure(err, "We couldn’t refresh the claim. Try again."));
       }
     } finally {
       if (reqEpoch === sessionEpoch.current) {
@@ -807,8 +815,149 @@ export default function ChartLockWorkspacePage() {
         .filter((q): q is string => Boolean(q))
     : [];
 
+  // Show the sign-in screen first whenever no authenticated session is active.
+  if (health && !principal && !loading) {
+    return <LoginScreen mode={health.mode} onSuccess={() => window.location.reload()} />;
+  }
+
+  const assistant = principal && principal.role !== "demo_coordinator" && health ? (
+    <Assistant
+      key={[principal.session_id, selectedPatientId, clinicalWs?.documents.map(d => d.content_sha256).join(),
+        clinicalWs?.latest_fact?.status, clinicalWs?.latest_fact?.version, clinicalWs?.current_handoff?.decision_id,
+        pharmacyWs?.current_decision?.decision_id, pharmacyWs?.update_pending, billingWs?.claim?.claim_status,
+        billingWs?.latest_decision?.decision_id].join("|")}
+      role={principal.role}
+      session={principal.session_id}
+      patient={selectedPatientId}
+      fixture={health.mode === "fixture"}
+    />
+  ) : null;
+
+  const handleSignOut = async () => {
+    try {
+      await api.logout();
+      setPrincipal(null);
+      setClinicalWs(null);
+      setPharmacyWs(null);
+      setBillingWs(null);
+      setComparisonData(null);
+      setTimelineData(null);
+      setEvidenceChecks(null);
+      setAuditEvents([]);
+      setApiError(null);
+    } catch {
+      setApiError("Could not sign out. Retry before leaving this device.");
+    }
+  };
+
   return (
-    <div className="flex min-h-screen flex-col bg-[#F7F7F2]">
+    <div className="flex min-h-screen bg-[#F7F8F5]">
+      {/* Left Sidebar Navigation (Desktop, matching redesigned workspace) */}
+      <aside
+        aria-label="Primary navigation"
+        className="hidden w-[228px] shrink-0 flex-col justify-between border-r border-[#E3E5DF] bg-white lg:sticky lg:top-0 lg:flex lg:h-screen"
+      >
+        <div>
+          <div className="flex h-14 items-center gap-2.5 border-b border-[#EFEFE9] px-5">
+            <span
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#14533C] text-white"
+              aria-hidden="true"
+            >
+              <ShieldCheck className="h-4 w-4" strokeWidth={1.9} />
+            </span>
+            <span className="text-[15px] font-semibold tracking-[-0.015em] text-[#1E2924]">
+              ChartLock
+            </span>
+          </div>
+
+          <nav className="space-y-1 p-3" aria-label="Workspace sections">
+            <button
+              type="button"
+              onClick={() => handleSelectScreen("workspace")}
+              className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium transition-colors ${
+                activeScreen === "workspace"
+                  ? "bg-[#EBF4F0] text-[#14533C]"
+                  : "text-[#53625A] hover:bg-[#F4F6F4] hover:text-[#1E2924]"
+              }`}
+            >
+              <LayoutGrid className="h-4 w-4 shrink-0" strokeWidth={1.85} />
+              <span>Patient Chart</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectScreen("timeline")}
+              className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium transition-colors ${
+                activeScreen === "timeline"
+                  ? "bg-[#EBF4F0] text-[#14533C]"
+                  : "text-[#53625A] hover:bg-[#F4F6F4] hover:text-[#1E2924]"
+              }`}
+            >
+              <History className="h-4 w-4 shrink-0" strokeWidth={1.85} />
+              <span>Decisions</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSelectScreen("comparison")}
+              className={`flex w-full items-center gap-2.5 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium transition-colors ${
+                activeScreen === "comparison"
+                  ? "bg-[#EBF4F0] text-[#14533C]"
+                  : "text-[#53625A] hover:bg-[#F4F6F4] hover:text-[#1E2924]"
+              }`}
+            >
+              {health?.mode === "fixture" ? (
+                <Users className="h-4 w-4 shrink-0" strokeWidth={1.85} />
+              ) : (
+                <UserCheck className="h-4 w-4 shrink-0" strokeWidth={1.85} />
+              )}
+              <span>{health?.mode === "fixture" ? "Compare roles" : "My Access"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActivityOpen(true)}
+              className="flex w-full items-center justify-between gap-2 rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium text-[#53625A] transition-colors hover:bg-[#F4F6F4] hover:text-[#1E2924]"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <History className="h-4 w-4 shrink-0" strokeWidth={1.85} />
+                <span>Activity</span>
+              </span>
+              {auditEvents.length > 0 && (
+                <span className="inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#EBF4F0] px-1.5 py-0.5 text-[11px] font-semibold tabular-nums text-[#14533C]">
+                  {auditEvents.length}
+                </span>
+              )}
+            </button>
+          </nav>
+        </div>
+
+        {principal && (
+          <div className="border-t border-[#EFEFE9] p-3">
+            <div className="flex items-center justify-between gap-2 rounded-[10px] px-2 py-1.5">
+              <div className="min-w-0">
+                <p className="truncate text-[13px] font-semibold text-[#1E2924]">
+                  {principal.display_name}
+                </p>
+                <span className="mt-0.5 inline-block rounded-md bg-[#EBF4F0] px-2 py-0.5 text-[11px] font-medium text-[#14533C]">
+                  {formatRoleLabel(principal.role)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                aria-label="Sign out"
+                title="Sign out"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#53625A] transition-colors hover:bg-[#FDF2F2] hover:text-[#A63232]"
+              >
+                <LogOut className="h-4 w-4" strokeWidth={1.85} />
+              </button>
+            </div>
+          </div>
+        )}
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
       <ChartHeader
         principal={principal}
         health={health}
@@ -823,9 +972,10 @@ export default function ChartLockWorkspacePage() {
         onSwitchSession={(u) => handleSwitchSession(u)}
         onOpenActivity={() => setActivityOpen(true)}
         onResetFixture={handleResetFixture}
+        onSignOut={handleSignOut}
       />
 
-      <main className="flex-1 pb-12">
+      <main className="flex-1 pb-24 lg:pb-12">
         {apiError && (
           <div className="mx-auto max-w-[1000px] px-4 pt-5 sm:px-6 lg:px-8">
             <div
@@ -887,56 +1037,74 @@ export default function ChartLockWorkspacePage() {
             onSwitchRole={(u) => handleSwitchSession(u, "timeline")}
           />
         ) : principal?.role === "clinical" && clinicalWs ? (
-          <ClinicalWorkspace
-            workspace={clinicalWs}
-            extracting={extracting}
-            submittingDecision={submittingDecision}
-            creatingHandoff={creatingHandoff}
-            loadingAddendum={loadingAddendum}
-            proposingCorrection={proposingCorrection}
-            decisionError={decisionError}
-            noPatientAssertionNotice={noPatientAssertionNotice}
-            progressEvents={progressEvents}
-            onRunExtraction={handleRunExtraction}
-            onApprove={() => handleDecision(true)}
-            onReject={() => handleDecision(false)}
-            onCreateHandoff={handleCreateHandoff}
-            onLoadAddendum={handleLoadAddendum}
-            onProposeCorrection={handleProposeCorrection}
-            onOpenSource={handleOpenSource}
-            onOpenActivity={() => setActivityOpen(true)}
-            onInspectDecision={handleInspectDecision}
-            onSwitchToPharmacy={() => handleSwitchSession("pharmacist_1", "workspace")}
-            onSwitchToBilling={() => handleSwitchSession("billing_1", "workspace")}
-            onOpenTimeline={() => handleSelectScreen("timeline")}
-          />
+          <div className="mx-auto grid max-w-[1220px] items-start gap-6 px-4 pt-6 sm:px-6 lg:px-8 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <div className="min-w-0">
+              <ClinicalWorkspace
+                assistant={null}
+                workspace={clinicalWs}
+                extracting={extracting}
+                submittingDecision={submittingDecision}
+                creatingHandoff={creatingHandoff}
+                loadingAddendum={loadingAddendum}
+                proposingCorrection={proposingCorrection}
+                decisionError={decisionError}
+                noPatientAssertionNotice={noPatientAssertionNotice}
+                progressEvents={progressEvents}
+                onRunExtraction={handleRunExtraction}
+                onApprove={() => handleDecision(true)}
+                onReject={() => handleDecision(false)}
+                onCreateHandoff={handleCreateHandoff}
+                onLoadAddendum={handleLoadAddendum}
+                onProposeCorrection={handleProposeCorrection}
+                onOpenSource={handleOpenSource}
+                onOpenActivity={() => setActivityOpen(true)}
+                onInspectDecision={handleInspectDecision}
+                onSwitchToPharmacy={() => handleSwitchSession("pharmacist_1", "workspace")}
+                onSwitchToBilling={() => handleSwitchSession("billing_1", "workspace")}
+                onOpenTimeline={() => handleSelectScreen("timeline")}
+              />
+            </div>
+            {assistant && <aside className="xl:sticky xl:top-20">{assistant}</aside>}
+          </div>
         ) : principal?.role === "pharmacy" ? (
-          <PharmacyReviewPanel
-            workspace={pharmacyWs}
-            running={runningPharmacy}
-            denialReceipt={pharmacyDenial}
-            onRunFreshCheck={handleRunPharmacyCheck}
-            onRequestRawSource={handlePharmacyRawSource}
-            onInspectDecision={handleInspectDecision}
-          />
+          <div className="mx-auto grid max-w-[1220px] items-start gap-6 px-4 pt-6 sm:px-6 lg:px-8 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <div className="min-w-0">
+              <PharmacyReviewPanel
+                assistant={null}
+                workspace={pharmacyWs}
+                running={runningPharmacy}
+                denialReceipt={pharmacyDenial}
+                onRunFreshCheck={handleRunPharmacyCheck}
+                onRequestRawSource={handlePharmacyRawSource}
+                onInspectDecision={handleInspectDecision}
+              />
+            </div>
+            {assistant && <aside className="xl:sticky xl:top-20">{assistant}</aside>}
+          </div>
         ) : principal?.role === "billing" ? (
-          <BillingAccessPanel
-            patientId={billingWs?.patient_id ?? selectedPatientId}
-            patientName={
-              billingWs?.patient_name ?? selectedPatientProfile?.full_name ?? "Selected patient"
-            }
-            claim={billingWs?.claim ?? null}
-            billingDecision={billingWs?.latest_decision ?? null}
-            dependencyCount={billingWs?.dependency_count ?? 0}
-            observedLookupCount={billingWs?.observed_lookup_count ?? 0}
-            independentOfClinicalRecords={Boolean(billingWs?.independent_of_clinical_records)}
-            loadingClaim={loadingClaim}
-            denialReceipt={billingDenial}
-            requestingDenial={requestingBillingDenial}
-            onFetchClaim={handleBillingFetchClaim}
-            onRequestClinicalNote={handleBillingDenyClinical}
-            onInspectDecision={handleInspectDecision}
-          />
+          <div className="mx-auto grid max-w-[1220px] items-start gap-6 px-4 pt-6 sm:px-6 lg:px-8 xl:grid-cols-[minmax(0,1fr)_340px]">
+            <div className="min-w-0">
+              <BillingAccessPanel
+                assistant={null}
+                patientId={billingWs?.patient_id ?? selectedPatientId}
+                patientName={
+                  billingWs?.patient_name ?? selectedPatientProfile?.full_name ?? "Selected patient"
+                }
+                claim={billingWs?.claim ?? null}
+                billingDecision={billingWs?.latest_decision ?? null}
+                dependencyCount={billingWs?.dependency_count ?? 0}
+                observedLookupCount={billingWs?.observed_lookup_count ?? 0}
+                independentOfClinicalRecords={Boolean(billingWs?.independent_of_clinical_records)}
+                loadingClaim={loadingClaim}
+                denialReceipt={billingDenial}
+                requestingDenial={requestingBillingDenial}
+                onFetchClaim={handleBillingFetchClaim}
+                onRequestClinicalNote={handleBillingDenyClinical}
+                onInspectDecision={handleInspectDecision}
+              />
+            </div>
+            {assistant && <aside className="xl:sticky xl:top-20">{assistant}</aside>}
+          </div>
         ) : null}
       </main>
 
@@ -967,6 +1135,68 @@ export default function ChartLockWorkspacePage() {
           onClose={() => setActivityOpen(false)}
         />
       )}
+      {/* Native-style Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Mobile navigation"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-[#E3E5DF] bg-white/95 px-2 py-1.5 backdrop-blur-sm lg:hidden"
+      >
+        <button
+          type="button"
+          onClick={() => handleSelectScreen("workspace")}
+          aria-current={activeScreen === "workspace" ? "page" : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold transition-colors ${
+            activeScreen === "workspace" ? "text-[#14533C]" : "text-[#6E7D75]"
+          }`}
+        >
+          <LayoutGrid className="h-4.5 w-4.5" strokeWidth={activeScreen === "workspace" ? 2.2 : 1.75} />
+          <span>Chart</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSelectScreen("timeline")}
+          aria-current={activeScreen === "timeline" ? "page" : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold transition-colors ${
+            activeScreen === "timeline" ? "text-[#14533C]" : "text-[#6E7D75]"
+          }`}
+        >
+          <History className="h-4.5 w-4.5" strokeWidth={activeScreen === "timeline" ? 2.2 : 1.75} />
+          <span>Decisions</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleSelectScreen("comparison")}
+          aria-current={activeScreen === "comparison" ? "page" : undefined}
+          className={`flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold transition-colors ${
+            activeScreen === "comparison" ? "text-[#14533C]" : "text-[#6E7D75]"
+          }`}
+        >
+          {health?.mode === "fixture" ? (
+            <Users className="h-4.5 w-4.5" strokeWidth={activeScreen === "comparison" ? 2.2 : 1.75} />
+          ) : (
+            <UserCheck className="h-4.5 w-4.5" strokeWidth={activeScreen === "comparison" ? 2.2 : 1.75} />
+          )}
+          <span>{health?.mode === "fixture" ? "Compare" : "Access"}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActivityOpen(true)}
+          className="relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 text-[11px] font-semibold text-[#6E7D75] transition-colors hover:text-[#14533C]"
+        >
+          <span className="relative inline-flex">
+            <History className="h-4.5 w-4.5" strokeWidth={1.75} />
+            {auditEvents.length > 0 && (
+              <span className="absolute -right-2.5 -top-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[#14533C] px-1 text-[9px] font-bold text-white">
+                {auditEvents.length}
+              </span>
+            )}
+          </span>
+          <span>Activity</span>
+        </button>
+      </nav>
+      </div>
     </div>
   );
 }

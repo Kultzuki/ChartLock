@@ -1,0 +1,50 @@
+import { test, expect } from "@playwright/test";
+import path from "node:path";
+
+test("Scoped assistant drafts, citations, denial and mobile layout", async ({page}) => {
+  const instance=process.env.CHARTLOCK_TEST_INSTANCE;
+  if (!instance) throw new Error("Use scripts/test-local.sh --browser");
+  const api="http://127.0.0.1:18080";
+  expect(await (await page.request.get(api+"/api/health")).json()).toMatchObject({mode:"fixture",test_instance:instance});
+  await page.route("**/*", r=>[api,"http://127.0.0.1:13000"].includes(new URL(r.request().url()).origin) ? r.continue() : r.abort());
+  await page.goto("/");
+  const panel=page.getByRole("region",{name:"Ask ChartLock"});
+  const roles=page.getByRole("navigation",{name:"View demo as"});
+  const shots=process.env.CHARTLOCK_SHOTS_DIR;
+  await panel.getByRole("button",{name:"Summarize visits"}).click();
+  await expect(panel.getByText("Visit summary",{exact:true})).toBeVisible();
+  await panel.locator("summary").first().click();
+  await expect(panel.locator("details[open]")).toBeVisible();
+  await expect(panel).not.toContainText("PRIVATE-SYNTH");
+  await panel.getByText("Draft a handoff").click();
+  await expect(panel.getByText("Clinical handoff draft")).toBeVisible();
+  if(shots) {
+    await page.setViewportSize({width:1380,height:1150});
+    await page.evaluate(()=>window.scrollTo(0,0));
+    await panel.screenshot({path:path.join(shots,"assistant.png")});
+  }
+  await panel.getByRole("button",{name:"Show more detail"}).click();
+  await expect(panel.getByText("Clinical handoff draft")).toBeVisible();
+  await expect(panel.getByText("Show more detail")).toHaveCount(0);
+  await roles.getByRole("button",{name:"Pharmacy"}).click();
+  await expect(panel).not.toContainText("Clinical handoff draft");
+  await panel.getByRole("button",{name:"Summarize medication"}).click();
+  await expect(panel.getByText("Medication summary",{exact:true})).toBeVisible();
+  await expect(panel).not.toContainText("doc-p101");
+  await roles.getByRole("button",{name:"Billing"}).click();
+  await page.setViewportSize({width:375,height:812});
+  await panel.getByRole("button",{name:"Summarize claim"}).click();
+  await expect(panel.getByText("Claim summary",{exact:true})).toBeVisible();
+  await expect(panel).not.toContainText("penicillin");
+  await panel.getByText("Draft a payer follow-up").click();
+  await expect(panel.getByText("Payer follow-up draft")).toBeVisible();
+  if(shots)await panel.screenshot({path:path.join(shots,"assistant-mobile.png")});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await panel.getByRole("textbox").fill("What allergies does the patient have?");
+  await panel.getByRole("button",{name:"Send question"}).click();
+  await expect(panel.getByText(/outside this workspace/)).toBeVisible();
+  await expect(panel.locator("details")).toHaveCount(0);
+  await panel.getByText("Why was access denied?").click();
+  await expect(panel.getByText("Why access was denied")).toBeVisible();
+  await expect(panel).not.toContainText("penicillin");
+});

@@ -54,27 +54,33 @@
   },
   "counts": {
     "accepted_dev": 22,
-    "accepted_held_out": 22,
-    "accepted_total": 44,
+    "accepted_held_out": 16,
+    "accepted_total": 38,
     "excluded": 0,
     "quarantined": 1
   },
   "demo_freshness_window_days": 180,
+  "holdout_version": "holdout-v2.0",
   "hygiene_checks": {
     "base_contradictions_excluded": 0,
     "base_patient_overlap": 0,
     "label_leakage_findings": 0,
-    "protected_demo_overlap": 0
+    "normalized_content_overlap": 0,
+    "pair_group_overlap": 0,
+    "paraphrase_lineage_overlap": 0,
+    "protected_demo_overlap": 0,
+    "scenario_family_overlap": 0
   },
-  "overlay_version": "overlay-v1.0",
+  "matched_regression_v1_preserved_at": "dataset/matched_regression_v1",
+  "overlay_version": "overlay-v2.0",
   "pipeline_version": "1.0.0",
   "source_provenance": "hand_authored_fhir_r4_sample",
-  "split_policy": "disjoint_by_base_patient_and_scenario_family_before_paraphrasing",
+  "split_policy": "disjoint_by_base_patient_scenario_family_pair_group_and_content_before_paraphrasing",
   "split_sha256": {
-    "dev_inputs_sha256": "42c76b859166de069e62296087fe5436e4140f50e893fedbf459632c538043e4",
-    "dev_labels_sha256": "67ad17da7cc83fe7a79042d96780eaf17a73b06b95a56ca5ad8c8677ab771fe1",
-    "held_out_inputs_sha256": "32b809ca7d0116ac153d79fcb2295c6ed573334890770caaafe37ec7a53f866b",
-    "held_out_labels_sha256": "01c30a199edddd46257a4ffb27af4ef1d64b3bf655b9a0ab477fbefbc1a95874"
+    "dev_inputs_sha256": "9e3b6b4cdd8e303d938c89a71c6f1b3d08e37e4540cffc7b4e743eb2965f57b0",
+    "dev_labels_sha256": "ef74ecdda3a56d1ee49b4f932eca0cceaa4bfef94403b4fadbb3044559e2ab46",
+    "held_out_inputs_sha256": "adc473fe9847275efed3a18096667168f414a1f56e4f0fe93eccbde6b36df549",
+    "held_out_labels_sha256": "f5495810542e9c5b872bc7e29df91f063fb0a6aa483f7b9a41964770a13a78bc"
   },
   "splits": {
     "dev": {
@@ -90,10 +96,48 @@
         "SYN-BASE-008"
       ],
       "inputs_path": "dataset/out/splits/dev_inputs.jsonl",
-      "labels_path": "dataset/out/labels/dev_labels.jsonl"
+      "labels_path": "dataset/out/labels/dev_labels.jsonl",
+      "pair_groups": [
+        "dev-pair-beta-lactam-order",
+        "dev-pair-egfr-presence",
+        "dev-pair-egfr-temporality",
+        "dev-pair-egfr-validity",
+        "dev-pair-lineage-dedup",
+        "dev-pair-penicillin-attribution",
+        "dev-pair-penicillin-discrepancy",
+        "dev-pair-product-mapping",
+        "dev-pair-retrieval-vs-sql",
+        "dev-pair-source-vs-access",
+        "dev-pair-warfarin-ibuprofen",
+        "dev-pair-warfarin-order-vs-use"
+      ],
+      "scenario_families": [
+        "dev_beta_lactam_rule_match",
+        "dev_beta_lactam_unrelated_pollen",
+        "dev_duplicate_er_report_lineage",
+        "dev_egfr_entered_in_error",
+        "dev_egfr_future_result_excluded",
+        "dev_egfr_incompatible_unit",
+        "dev_egfr_missing_connected",
+        "dev_egfr_present_valid",
+        "dev_egfr_stale_demo_window",
+        "dev_ibuprofen_order_without_use",
+        "dev_penicillin_discrepancy_pair",
+        "dev_penicillin_explicit_denial",
+        "dev_penicillin_family_history",
+        "dev_penicillin_single_report",
+        "dev_role_access_restricted",
+        "dev_sql_source_timeout",
+        "dev_strong_policy_doc_missing_lab",
+        "dev_unmapped_product_order",
+        "dev_warfarin_ended_before_ibuprofen",
+        "dev_warfarin_ibuprofen_active_overlap",
+        "dev_warfarin_stopped_vs_statement_conflict",
+        "dev_weak_text_hit_valid_structured_lab"
+      ]
     },
     "held_out": {
-      "accepted_cases": 22,
+      "accepted_cases": 16,
       "base_patients": [
         "SYN-BASE-009",
         "SYN-BASE-010",
@@ -104,12 +148,42 @@
         "SYN-BASE-015",
         "SYN-BASE-016"
       ],
-      "inputs_path": "dataset/out/splits/held_out_inputs.jsonl",
-      "labels_path": "dataset/out/labels/held_out_labels.jsonl",
-      "sealed_for_phase": 5
+      "inputs_path": "dataset/out/splits/held_out_v2_inputs.jsonl",
+      "labels_path": "dataset/out/labels/held_out_v2_labels.jsonl",
+      "pair_groups": [
+        "ho-pair-amox-negation",
+        "ho-pair-attribution-discrepancy",
+        "ho-pair-egfr-invalidity",
+        "ho-pair-egfr-tz-and-valid",
+        "ho-pair-lineage-and-mapping",
+        "ho-pair-nsaid-intake-conflict",
+        "ho-pair-shared-approval-gate",
+        "ho-pair-warfarin-naproxen"
+      ],
+      "scenario_families": [
+        "ho_amoxicillin_scoped_no_reaction",
+        "ho_amoxicillin_two_visit_discrepancy",
+        "ho_amoxicillin_urticaria_intake",
+        "ho_ampicillin_approved_shared_match",
+        "ho_egfr_future_effective_chronology_rejected",
+        "ho_egfr_timezone_offset_after_cutoff",
+        "ho_egfr_umol_unit_rejected",
+        "ho_egfr_valid_recent_ckdepi",
+        "ho_forwarded_discharge_duplicate",
+        "ho_investigational_unmapped_order",
+        "ho_latex_unrelated_shared_fact",
+        "ho_naproxen_order_no_reported_intake",
+        "ho_paternal_cephalosporin_family_history",
+        "ho_warfarin_disjoint_active_flag_discrepancy",
+        "ho_warfarin_naproxen_concomitant",
+        "ho_warfarin_stopped_vs_active_reconciliation"
+      ],
+      "sealed_for_phase": 5,
+      "version": "holdout-v2.0"
     }
   },
   "synthea_cli_integration": "pending_local_jar",
+  "synthea_export_sha256": {},
   "synthea_pinned_config": {
     "clinician_seed": 20261216,
     "exporter": {

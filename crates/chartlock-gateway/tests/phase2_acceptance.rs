@@ -1841,3 +1841,229 @@ async fn phase2_repair_decision_and_audit_atomic_rollback_and_retry() {
     assert!(billing_ok.latest_decision.is_some());
     assert_eq!(billing_ok.dependency_count, 0);
 }
+
+#[tokio::test]
+async fn phase4_repair_corrected_evidence_panel_lifecycle() {
+    let (cfg, _, db, pub_db, meko) = setup_fixture_env().await;
+    let (user, pharmacist, _, clinical, pharmacy, _, publisher, _, _, _, _) =
+        run_v1_baseline(&cfg, &db, &pub_db, &meko).await;
+
+    // 1. Before correction: active chart assessment shows DISCREPANCY
+    let before = chartlock_gateway::build_evidence_checks_view_impl(
+        &db,
+        &user,
+        "P-101",
+        RuntimeMode::Fixture,
+    )
+    .await
+    .unwrap()
+    .live_patient_assessment
+    .unwrap();
+    assert_eq!(before.outcome_code, "DISCREPANCY");
+
+    // 2. Load signed addendum -> still DISCREPANCY until proposed, approved, and verified
+    clinical
+        .load_signed_addendum(&user, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+    let after_addendum = chartlock_gateway::build_evidence_checks_view_impl(
+        &db,
+        &user,
+        "P-101",
+        RuntimeMode::Fixture,
+    )
+    .await
+    .unwrap()
+    .live_patient_assessment
+    .unwrap();
+    assert_eq!(after_addendum.outcome_code, "DISCREPANCY");
+
+    // 3. Propose withdrawal draft -> pending approval keeps DISCREPANCY with pending lifecycle note
+    let draft_reject = clinical
+        .propose_correction_withdrawal(&user, "P-101")
+        .await
+        .unwrap();
+    let during_pending = chartlock_gateway::build_evidence_checks_view_impl(
+        &db,
+        &user,
+        "P-101",
+        RuntimeMode::Fixture,
+    )
+    .await
+    .unwrap()
+    .live_patient_assessment
+    .unwrap();
+    assert_eq!(during_pending.outcome_code, "DISCREPANCY");
+    assert!(
+        during_pending
+            .headline
+            .to_lowercase()
+            .contains("withdrawal")
+    );
+
+    // 4. Reject withdrawal -> prior DISCREPANCY stays active
+    clinical
+        .submit_disclosure_decision(
+            &user,
+            "P-101",
+            &draft_reject.fact_id,
+            draft_reject.version,
+            false,
+            Some("need double-check"),
+            &draft_reject.review.digest,
+        )
+        .await
+        .unwrap();
+    let after_reject = chartlock_gateway::build_evidence_checks_view_impl(
+        &db,
+        &user,
+        "P-101",
+        RuntimeMode::Fixture,
+    )
+    .await
+    .unwrap()
+    .live_patient_assessment
+    .unwrap();
+    assert_eq!(after_reject.outcome_code, "DISCREPANCY");
+
+    // 5. Re-propose, approve, and verify publication -> active chart transitions to NO_PATIENT_ASSERTION!
+    let draft_ok = clinical
+        .propose_correction_withdrawal(&user, "P-101")
+        .await
+        .unwrap();
+    clinical
+        .submit_disclosure_decision(
+            &user,
+            "P-101",
+            &draft_ok.fact_id,
+            draft_ok.version,
+            true,
+            None,
+            &draft_ok.review.digest,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        publisher
+            .process_next_outbox_job()
+            .await
+            .unwrap()
+            .unwrap()
+            .state,
+        "published_verified"
+    );
+
+    let (eval, _) = pharmacy
+        .reconcile_fresh_session(&pharmacist, "P-101")
+        .await
+        .unwrap();
+    assert_eq!(eval.outcome, PharmacyOutcome::HistoryUnresolved);
+
+    let after = chartlock_gateway::build_evidence_checks_view_impl(
+        &db,
+        &user,
+        "P-101",
+        RuntimeMode::Fixture,
+    )
+    .await
+    .unwrap()
+    .live_patient_assessment
+    .unwrap();
+    assert_eq!(after.outcome_code, "NO_PATIENT_ASSERTION");
+    assert_ne!(
+        (before.outcome_code, before.headline, before.explanation),
+        (after.outcome_code, after.headline, after.explanation),
+        "Active chart assessment must reflect verified withdrawal"
+    );
+}
+
+#[tokio::test]
+async fn assistant_respects_scopes_and_invalidates_drafts_on_correction() {
+    use chartlock_gateway::assistant::{Ask, AssistantGateway};
+    let (cfg, _owner, app, worker, meko) = setup_fixture_env().await;
+    let (doctor, pharmacist, biller, clinical, pharmacy, billing, _, _, _, _, _) =
+        run_v1_baseline(&cfg, &app, &worker, &meko).await;
+    let assistant = AssistantGateway {
+        clinical: &clinical,
+        pharmacy: &pharmacy,
+        billing: &billing,
+    };
+    let ask = |p: &chartlock_core::AuthenticatedPrincipal, q: &str, revision: Option<String>| Ask {
+        session_id: p.session_id,
+        question: q.into(),
+        check_revision: revision,
+    };
+    let first = assistant
+        .answer(&doctor, "P-101", ask(&doctor, "Draft a handoff", None))
+        .await
+        .unwrap();
+    assert!(!first.to_string().contains(SYNTHETIC_PRIVATE_MARKER_P101));
+    let checked = assistant
+        .answer(
+            &pharmacist,
+            "P-101",
+            ask(&pharmacist, "Explain the alert", None),
+        )
+        .await
+        .unwrap();
+    assert!(checked.to_string().contains("unconfirmed"));
+    assert!(!checked.to_string().contains("doc-p101"));
+    let claim = assistant
+        .answer(&biller, "P-101", ask(&biller, "Summarize claim", None))
+        .await
+        .unwrap();
+    assert!(!claim.to_string().contains("penicillin"));
+    assert!(matches!(
+        assistant
+            .answer(
+                &biller,
+                "P-101",
+                ask(&biller, "What allergies does the patient have?", None)
+            )
+            .await,
+        Err(GatewayError::Forbidden(_))
+    ));
+    assert!(matches!(
+        assistant
+            .answer(&doctor, "P-101", ask(&biller, "summary", None))
+            .await,
+        Err(GatewayError::Forbidden(_))
+    ));
+    clinical
+        .load_signed_addendum(&doctor, "P-101", &workspace_root().join("fixtures"))
+        .await
+        .unwrap();
+    let revision = first["revision"].as_str().unwrap().to_owned();
+    let fresh = assistant
+        .answer(
+            &doctor,
+            "P-101",
+            ask(&doctor, "Draft a handoff", Some(revision)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh["current"], false);
+    let updated = assistant
+        .answer(
+            &doctor,
+            "P-101",
+            ask(&doctor, "What changed since the last visit?", None),
+        )
+        .await
+        .unwrap();
+    assert!(updated.to_string().contains("signed correction"));
+    assert!(!updated.to_string().contains("Patient reports developing"));
+    let billing_check = assistant
+        .answer(
+            &biller,
+            "P-101",
+            ask(
+                &biller,
+                "Summarize claim",
+                Some(claim["revision"].as_str().unwrap().to_owned()),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(billing_check["current"], true);
+}

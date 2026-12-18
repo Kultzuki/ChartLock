@@ -1065,6 +1065,33 @@ impl DbRepo {
         Ok(run_id)
     }
 
+    pub async fn is_authorized_clinical_run(
+        &self,
+        run_id: Uuid,
+        patient_id: &str,
+        principal_id: &str,
+        mode: RuntimeMode,
+    ) -> Result<bool, DbError> {
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(
+                SELECT 1 FROM workflow_runs
+                WHERE run_id = $1
+                  AND patient_id = $2
+                  AND principal_id = $3
+                  AND role = 'clinical'
+                  AND mode = $4
+                  AND workflow_kind IN ('clinical_discrepancy_extraction', 'clinical_correction_withdrawal')
+            )",
+        )
+        .bind(run_id)
+        .bind(patient_id)
+        .bind(principal_id)
+        .bind(mode.as_str())
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists)
+    }
+
     /// Checks inside an active clinical transaction (under advisory lock 8822) whether
     /// an approved, in-flight, or verified withdrawal already withdrew the exact source evidence
     /// `(source_doc_id, source_doc_version, source_doc_sha256)` for this patient and fact/substance.

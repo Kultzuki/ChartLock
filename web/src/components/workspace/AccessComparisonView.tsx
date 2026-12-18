@@ -93,13 +93,13 @@ function RoleColumnCard({
 
         {/* Allowed Work */}
         <div className="rounded-[10px] border border-[#B9DFC8] bg-[#EDF7F1] p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#1F6E4A]">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] font-semibold text-[#1F6E4A]">
               <CheckCircle2 className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
-              Allowed work
+              What this team can do
             </span>
-            <span className="font-mono-data text-[11px] font-semibold text-[#1F6E4A]">
-              Gateway · Allowed ({col.allowed_work.http_status})
+            <span className="font-mono-data whitespace-nowrap text-[11px] font-semibold text-[#1F6E4A]">
+              Allowed ({col.allowed_work.http_status})
             </span>
           </div>
           <p className="mt-1.5 text-[14px] font-semibold leading-snug text-[#28352F]">
@@ -112,13 +112,13 @@ function RoleColumnCard({
 
         {/* Denied Action */}
         <div className="rounded-[10px] border border-[#F0C4C4] bg-[#FDF2F2] p-3.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#A63232]">
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+            <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[12px] font-semibold text-[#A63232]">
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
               Blocked request
             </span>
-            <span className="font-mono-data text-[11px] font-semibold text-[#A63232]">
-              Gateway · Denied ({col.denied_work.http_status})
+            <span className="font-mono-data whitespace-nowrap text-[11px] font-semibold text-[#A63232]">
+              Blocked ({col.denied_work.http_status})
             </span>
           </div>
           <p className="mt-1.5 text-[14px] font-semibold leading-snug text-[#28352F]">
@@ -164,15 +164,15 @@ function RoleColumnCard({
       {/* Progressive disclosure: Exact session & enforcement proof */}
       <details className="rounded-[10px] border border-[#E3E5DF] bg-[#F7F7F2] p-3 text-[12px] text-[#53625A]">
         <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-[#34594D]">
-          <span>Session &amp; enforcement proof</span>
+          <span>How ChartLock checked access</span>
           <ChevronDown className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
         </summary>
         <dl className="mt-2.5 space-y-1 border-t border-[#E3E5DF] pt-2.5 font-mono-data text-[11px]">
           <div className="break-all">Session ID: {col.session_id}</div>
-          <div>Principal: {col.principal_id}</div>
+          <div>Account: {col.principal_id}</div>
           <div>Allowed reads: {col.allowed_work.measured_clinical_reads} clinical · {col.allowed_work.measured_meko_calls} Meko</div>
           <div>Blocked reads: {col.denied_work.measured_clinical_reads} clinical · {col.denied_work.measured_meko_calls} Meko</div>
-          <div>Policy layer: {col.denied_work.enforcement_layer}</div>
+          <div>Access checked by: {col.denied_work.enforcement_layer}</div>
         </dl>
       </details>
     </article>
@@ -194,6 +194,49 @@ export function AccessComparisonView({
   const isCoordinator =
     principal?.role === "demo_coordinator" && Boolean(principal.can_compare_sessions);
 
+  if (mode !== "fixture") {
+    if (!principal || principal.role === "demo_coordinator") return null;
+    const access = {
+      clinical: {
+        team: "Doctor",
+        view: "Read visit notes, compare allergy reports and review corrections.",
+        action: principal.can_approve_disclosure
+          ? "You can approve a specific finding for Pharmacy. The full visit notes stay with the clinical team."
+          : "You can review findings. Only an authorized reviewer can approve sharing with Pharmacy.",
+      },
+      pharmacy: {
+        team: "Pharmacy",
+        view: "Check a proposed medicine against findings the clinical team has approved and shared.",
+        action: "You can see the shared finding and the reason for an alert. The original visit notes stay private.",
+      },
+      billing: {
+        team: "Billing",
+        view: "Check the claim, see which paperwork is missing and draft a follow-up for the insurer.",
+        action: "You can see claim details. Medical notes, medicines and allergy reports stay private.",
+      },
+    }[principal.role];
+    return (
+      <section className="mx-auto max-w-[920px] px-4 py-7 sm:px-6 lg:px-8">
+        <h1 className="text-2xl font-bold text-[#28352F]">My access · {access.team}</h1>
+        <p className="mt-2 text-sm text-[#53625A]">Signed in as {principal.display_name}</p>
+        <div className="surface-card mt-6 divide-y divide-[#E3E5DF] rounded-xl px-5">
+          {([
+            [UserCheck, "What you can do", access.view],
+            [Lock, "What stays private", access.action],
+            [ShieldCheck, "What the assistant can see", "Ask ChartLock uses only the information available to your role. Asking a question never shares a record with another team."],
+          ] as const).map(([Icon, title, text]) => (
+            <div key={title} className="flex gap-3 py-5">
+              <Icon aria-hidden className="mt-1 size-5 shrink-0 text-[#34594D]" />
+              <div><h2 className="font-bold">{title}</h2>
+                <p className="mt-1 max-w-[65ch] text-[15px] leading-relaxed text-[#53625A]">{text}</p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
   // Ordinary sessions NEVER receive privileged multi-role data — show honest authorization gate
   if (!isCoordinator) {
     return (
@@ -212,27 +255,16 @@ export function AccessComparisonView({
                   Compare Clinical, Pharmacy, and Billing side by side
                 </h1>
                 <p className="mt-2 text-[14px] leading-relaxed text-[#53625A]">
-                  Ordinary Clinical, Pharmacy, and Billing sessions are isolated on the server and
-                  cannot read each other’s workspaces or private records.
-                </p>
-                <p className="mt-2 text-[14px] leading-relaxed text-[#53625A]">
-                  To compare all three roles for{" "}
-                  <strong className="font-semibold text-[#28352F]">
-                    {selectedPatient
-                      ? `${selectedPatient.full_name} (${selectedPatient.patient_id})`
-                      : "the selected patient"}
-                  </strong>
-                  , start a read-only privileged local demo session. ChartLock will sign out your
-                  current role and run three brand-new, separate server sessions—one per team—showing
-                  both allowed work and real server blocks.
+                  See what each team can read and which requests ChartLock blocks.
+                  Starting the comparison signs you out of your current role and opens
+                  a read-only demo for {selectedPatient?.full_name ?? "the selected patient"}.
                 </p>
               </div>
             </div>
           </div>
 
           <div className="mt-5 flex flex-wrap items-center gap-3 border-t border-[#EFEFE9] pt-5">
-            {mode === "fixture" ? (
-              <button
+            <button
                 type="button"
                 disabled={loading}
                 onClick={onStartPrivilegedComparison}
@@ -241,20 +273,15 @@ export function AccessComparisonView({
                 {loading ? (
                   <>
                     <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                    Running independent sessions…
+                    Comparing roles…
                   </>
                 ) : (
                   <>
                     <ShieldCheck className="h-4 w-4" strokeWidth={1.85} />
-                    Start privileged local comparison
+                    Start read-only comparison
                   </>
                 )}
-              </button>
-            ) : (
-              <p className="text-[13px] font-medium text-[#9A5B13]">
-                Privileged side-by-side comparison is only available in local fixture demo mode.
-              </p>
-            )}
+            </button>
           </div>
         </section>
 
@@ -262,9 +289,8 @@ export function AccessComparisonView({
           <div className="flex items-start gap-2.5">
             <Lock className="mt-0.5 h-4 w-4 shrink-0 text-[#34594D]" strokeWidth={1.85} />
             <p>
-              <strong className="font-semibold text-[#28352F]">Privacy guarantee: </strong>
-              No Clinical, Pharmacy, or Billing session ever receives another role’s data—even as
-              hidden JSON, error messages, artifact downloads, or event streams.
+              <strong className="font-semibold text-[#28352F]">How privacy works </strong>
+              Each team sees only the records it can use. This demo shows the results of three separate sign-ins.
             </p>
           </div>
         </section>
@@ -279,7 +305,7 @@ export function AccessComparisonView({
     <div className="mx-auto max-w-[1080px] space-y-6 px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
       {/* Patient + Privileged Comparison Header */}
       <section
-        aria-label="Access comparison overview"
+        aria-label="Role comparison"
         className="flex flex-col gap-4 border-b border-[#E3E5DF] pb-5 lg:flex-row lg:items-center lg:justify-between"
       >
         <div className="flex items-center gap-3.5">
@@ -291,7 +317,7 @@ export function AccessComparisonView({
           </div>
           <div className="min-w-0">
             <h1 className="text-[24px] font-bold leading-tight tracking-[-0.025em] text-[#28352F] sm:text-[26px]">
-              Access comparison · {comparison?.patient.full_name ?? selectedPatient?.full_name}
+              Compare roles · {comparison?.patient.full_name ?? selectedPatient?.full_name}
             </h1>
             <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#53625A]">
               <span>
@@ -309,7 +335,7 @@ export function AccessComparisonView({
               <span aria-hidden="true" className="text-[#CBD0C6]">
                 ·
               </span>
-              <span className="text-[#6E7D75]">Privileged local view · Read-only</span>
+              <span className="text-[#6E7D75]">Demo only · View only</span>
             </p>
           </div>
         </div>
@@ -318,7 +344,7 @@ export function AccessComparisonView({
           {comparison?.sessions_verified_distinct && (
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#EDF7F1] px-3 py-1 text-[12px] font-semibold text-[#1F6E4A] ring-1 ring-[#B9DFC8]">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" strokeWidth={1.9} />
-              3 distinct server sessions
+              3 separate sign-ins
             </span>
           )}
           <button
@@ -332,7 +358,7 @@ export function AccessComparisonView({
             ) : (
               <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.85} />
             )}
-            Re-run comparison
+            Compare again
           </button>
         </div>
       </section>
@@ -402,7 +428,7 @@ export function AccessComparisonView({
 
           {/* Patient-Assignment Isolation Check (G09) */}
           <section
-            aria-label="Patient assignment boundary check"
+            aria-label="Check access to other patients"
             className="surface-card rounded-xl p-5"
           >
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -420,7 +446,7 @@ export function AccessComparisonView({
                 <div className="max-w-[66ch]">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-[15px] font-semibold text-[#28352F]">
-                      Patient-assignment check · {comparison.patient_assignment_check.display_name}
+                      Check access to another patient · {comparison.patient_assignment_check.display_name}
                     </h2>
                     <span
                       className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
@@ -429,7 +455,7 @@ export function AccessComparisonView({
                           : "bg-[#FDF2F2] text-[#A63232] ring-1 ring-[#F0C4C4]"
                       }`}
                     >
-                      Gateway ·{" "}
+                      Access check ·{" "}
                       {comparison.patient_assignment_check.allowed
                         ? `Assigned (${comparison.patient_assignment_check.http_status})`
                         : `Blocked (${comparison.patient_assignment_check.http_status} · G09)`}
@@ -454,7 +480,7 @@ export function AccessComparisonView({
                 onClick={() => onReturnToRole("clinician_1")}
                 className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-[10px] border border-[#CBD0C6] bg-white px-3.5 py-1.5 text-[13px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
               >
-                Return to Clinical workspace
+                Back to patient chart
               </button>
             </div>
           </section>
@@ -464,7 +490,7 @@ export function AccessComparisonView({
             <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#34594D]" strokeWidth={1.8} />
             <div>
               <strong className="font-semibold text-[#28352F]">
-                Application-gateway enforcement verified at{" "}
+                ChartLock checked access at{" "}
                 {formatReadableTime(comparison.generated_at)}:
               </strong>{" "}
               {comparison.provider_isolation_notice}

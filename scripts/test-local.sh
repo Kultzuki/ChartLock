@@ -42,7 +42,7 @@ frontend() {
 frontend npm run typecheck
 frontend npm run lint
 frontend npm run build
-if grep -rqlE 'PRIVATE-SYNTH-P101|PRIVATE-SYNTH-P102' .next/static; then echo "Private fixture marker in static client"; exit 1; fi
+if grep -rqlE 'PRIVATE-SYNTH-P101|PRIVATE-SYNTH-P102' .next-production/static; then echo "Private fixture marker in static client"; exit 1; fi
 env -i PATH="$PATH" HOME="$HOME" NEXT_TELEMETRY_DISABLED=1 node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 13000 &
 pids+=($!)
 for _ in {1..50}; do
@@ -50,4 +50,4 @@ for _ in {1..50}; do
   sleep .25
 done
 for pid in "${pids[@]}"; do kill -0 "$pid"; done
-frontend env CHARTLOCK_MODE=fixture CHARTLOCK_TEST_PORT="$CHARTLOCK_TEST_PORT" CHARTLOCK_TEST_ID="$CHARTLOCK_TEST_ID" CHARTLOCK_TEST_INSTANCE="$CHARTLOCK_TEST_INSTANCE" node_modules/.bin/playwright test
+frontend env CHARTLOCK_MODE=fixture CHARTLOCK_TEST_PORT="$CHARTLOCK_TEST_PORT" CHARTLOCK_TEST_ID="$CHARTLOCK_TEST_ID" CHARTLOCK_TEST_INSTANCE="$CHARTLOCK_TEST_INSTANCE" ${CHARTLOCK_SHOTS_DIR:+CHARTLOCK_SHOTS_DIR="$CHARTLOCK_SHOTS_DIR"} node_modules/.bin/playwright test

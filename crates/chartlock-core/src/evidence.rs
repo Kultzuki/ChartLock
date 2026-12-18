@@ -450,16 +450,54 @@ pub fn evaluate_beta_lactam_evidence(
     }
 }
 
-/// Evaluates Warfarin + Ibuprofen medication orders and reviewed statements (C07, C08, C09, C10).
-/// Distinguishes active overlap, non-overlapping stopped history, order-without-use, and statement conflicts.
+fn intervals_overlap(
+    a_start: Option<NaiveDate>,
+    a_end: Option<NaiveDate>,
+    b_start: Option<NaiveDate>,
+    b_end: Option<NaiveDate>,
+) -> Option<bool> {
+    if let (Some(s), Some(e)) = (a_start, a_end)
+        && e < s
+    {
+        return None;
+    }
+    if let (Some(s), Some(e)) = (b_start, b_end)
+        && e < s
+    {
+        return None;
+    }
+    if let (Some(ae), Some(bs)) = (a_end, b_start)
+        && ae < bs
+    {
+        return Some(false);
+    }
+    if let (Some(be), Some(as_)) = (b_end, a_start)
+        && be < as_
+    {
+        return Some(false);
+    }
+    Some(true)
+}
+
+/// Evaluates Warfarin + NSAID medication orders and reviewed statements (C07, C08, C09, C10).
+/// Distinguishes confirmed active overlap, disjoint intervals with conflicting active flags,
+/// non-overlapping stopped history, order-without-use, certainty, and statement conflicts.
 pub fn evaluate_warfarin_nsaid_evidence(
     orders: &[NormalizedMedicationOrder],
     statements: &[NormalizedMedicationStatement],
 ) -> EvidenceEvaluationResult {
     let is_warfarin = |name: &str| name.to_lowercase().contains("warfarin");
-    let is_ibuprofen = |name: &str| {
+    let is_nsaid = |name: &str| {
         let l = name.to_lowercase();
-        l.contains("ibuprofen") || l.contains("advil") || l.contains("motrin")
+        l.contains("ibuprofen")
+            || l.contains("advil")
+            || l.contains("motrin")
+            || l.contains("naproxen")
+            || l.contains("aleve")
+            || l.contains("diclofenac")
+            || l.contains("ketorolac")
+            || l.contains("meloxicam")
+            || l.contains("celecoxib")
     };
 
     let warfarin_orders: Vec<&NormalizedMedicationOrder> = orders
@@ -470,13 +508,11 @@ pub fn evaluate_warfarin_nsaid_evidence(
         .iter()
         .filter(|s| is_warfarin(&s.drug_name))
         .collect();
-    let ibuprofen_orders: Vec<&NormalizedMedicationOrder> = orders
-        .iter()
-        .filter(|o| is_ibuprofen(&o.drug_name))
-        .collect();
+    let ibuprofen_orders: Vec<&NormalizedMedicationOrder> =
+        orders.iter().filter(|o| is_nsaid(&o.drug_name)).collect();
     let ibuprofen_stmts: Vec<&NormalizedMedicationStatement> = statements
         .iter()
-        .filter(|s| is_ibuprofen(&s.drug_name))
+        .filter(|s| is_nsaid(&s.drug_name))
         .collect();
 
     // C10: Conflicting medication statements — Warfarin order stopped vs reviewed statement says active!
@@ -540,45 +576,182 @@ pub fn evaluate_warfarin_nsaid_evidence(
     let stopped_warfarin = warfarin_orders.iter().find(|o| o.status == "stopped");
     let active_ibuprofen_stmt = ibuprofen_stmts.iter().find(|s| s.status == "active");
 
-    // C07: Active warfarin + reported current ibuprofen use -> REVIEW
+    // C07: Active warfarin + reported current NSAID use -> verify interval overlap & certainty!
     if let (Some(warf), Some(ibu)) = (active_warfarin, active_ibuprofen_stmt) {
-        return EvidenceEvaluationResult {
-            outcome: EvidenceOutcome::Review,
-            rule_id: WARFARIN_NSAID_RULE_ID.into(),
-            reference_id: Some(REF_DAILYMED_IBUPROFEN.reference_id.into()),
-            reference_revision: Some(REF_DAILYMED_IBUPROFEN.revision.into()),
-            reference_excerpt_sha256: Some(REF_DAILYMED_IBUPROFEN.excerpt_sha256()),
-            headline: "Review required: active warfarin overlaps reported current ibuprofen use"
-                .into(),
-            explanation: format!(
-                "Documented active warfarin ({}) overlaps reported current ibuprofen use ({}). DailyMed ibuprofen prescribing information notes elevated GI bleeding risk with concomitant anticoagulant use. Routed for clinician/pharmacist review; no treatment advice issued.",
-                warf.order_id, ibu.statement_id
-            ),
-            policy_note: Some(REF_DAILYMED_IBUPROFEN.policy_distinction.into()),
-            citations: vec![
-                EvidenceCitation {
-                    source_id: warf.order_id.clone(),
-                    source_kind: "medication_order".into(),
-                    event_time: warf.start_date.map(|d| d.to_string()),
-                    known_time: warf.authored_on.map(|d| d.to_string()),
-                    quote_or_value: format!("{} (active)", warf.drug_name),
-                    sha256: None,
-                },
-                EvidenceCitation {
-                    source_id: ibu.statement_id.clone(),
-                    source_kind: "medication_statement".into(),
-                    event_time: ibu.effective_start.map(|d| d.to_string()),
-                    known_time: ibu.asserted_at.map(|d| d.to_rfc3339()),
-                    quote_or_value: format!("{} ({})", ibu.drug_name, ibu.certainty),
-                    sha256: None,
-                },
-            ],
-            document_search_score: None,
-            structured_result_available: Some(true),
-            duplicate_lineage_ids: Vec::new(),
-            human_review_required: true,
-            prescribing_or_clearance_issued: false,
-        };
+        let certainty_lower = ibu.certainty.trim().to_lowercase();
+        if matches!(certainty_lower.as_str(), "denied" | "not_taken" | "refuted") {
+            return EvidenceEvaluationResult {
+                outcome: EvidenceOutcome::NoMatchInScope,
+                rule_id: WARFARIN_NSAID_RULE_ID.into(),
+                reference_id: Some(REF_DAILYMED_IBUPROFEN.reference_id.into()),
+                reference_revision: Some(REF_DAILYMED_IBUPROFEN.revision.into()),
+                reference_excerpt_sha256: Some(REF_DAILYMED_IBUPROFEN.excerpt_sha256()),
+                headline: "No overlap: reported NSAID use explicitly denied".into(),
+                explanation: format!(
+                    "Statement {} marks {} certainty as '{}'; no concomitant overlap asserted.",
+                    ibu.statement_id, ibu.drug_name, ibu.certainty
+                ),
+                policy_note: Some(
+                    "Negated or refuted medication use does not establish overlap.".into(),
+                ),
+                citations: Vec::new(),
+                document_search_score: None,
+                structured_result_available: Some(true),
+                duplicate_lineage_ids: Vec::new(),
+                human_review_required: false,
+                prescribing_or_clearance_issued: false,
+            };
+        }
+
+        match intervals_overlap(
+            warf.start_date,
+            warf.end_date,
+            ibu.effective_start,
+            ibu.effective_end,
+        ) {
+            None => {
+                return EvidenceEvaluationResult {
+                    outcome: EvidenceOutcome::InvalidEvidence,
+                    rule_id: WARFARIN_NSAID_RULE_ID.into(),
+                    reference_id: Some(REF_DAILYMED_IBUPROFEN.reference_id.into()),
+                    reference_revision: Some(REF_DAILYMED_IBUPROFEN.revision.into()),
+                    reference_excerpt_sha256: Some(REF_DAILYMED_IBUPROFEN.excerpt_sha256()),
+                    headline: "Invalid medication interval chronology — end precedes start".into(),
+                    explanation: format!(
+                        "Warfarin ({}) or NSAID ({}) contains an impossible date interval where end precedes start.",
+                        warf.order_id, ibu.statement_id
+                    ),
+                    policy_note: Some(
+                        "Impossible effective intervals cannot establish overlap.".into(),
+                    ),
+                    citations: Vec::new(),
+                    document_search_score: None,
+                    structured_result_available: Some(false),
+                    duplicate_lineage_ids: Vec::new(),
+                    human_review_required: true,
+                    prescribing_or_clearance_issued: false,
+                };
+            }
+            Some(false) => {
+                // Disjoint intervals despite conflicting active status flags -> DISCREPANCY (not confirmed overlap!)
+                return EvidenceEvaluationResult {
+                    outcome: EvidenceOutcome::Discrepancy,
+                    rule_id: WARFARIN_NSAID_RULE_ID.into(),
+                    reference_id: Some(REF_DAILYMED_IBUPROFEN.reference_id.into()),
+                    reference_revision: Some(REF_DAILYMED_IBUPROFEN.revision.into()),
+                    reference_excerpt_sha256: Some(REF_DAILYMED_IBUPROFEN.excerpt_sha256()),
+                    headline:
+                        "Discrepancy: disjoint warfarin and NSAID intervals despite active flags"
+                            .into(),
+                    explanation: format!(
+                        "Warfarin ({}) is marked '{}' but its validity ended on {:?}, whereas NSAID ({}) started on {:?}. Because the documented intervals do not overlap, current concomitant overlap is NOT established; escalated for human status reconciliation.",
+                        warf.order_id,
+                        warf.status,
+                        warf.end_date,
+                        ibu.statement_id,
+                        ibu.effective_start
+                    ),
+                    policy_note: Some(
+                        "Distinguishes status/date discrepancy from confirmed concomitant overlap."
+                            .into(),
+                    ),
+                    citations: vec![
+                        EvidenceCitation {
+                            source_id: warf.order_id.clone(),
+                            source_kind: "medication_order".into(),
+                            event_time: warf.end_date.map(|d| d.to_string()),
+                            known_time: warf.authored_on.map(|d| d.to_string()),
+                            quote_or_value: format!(
+                                "{} (status: {}, end: {:?})",
+                                warf.drug_name, warf.status, warf.end_date
+                            ),
+                            sha256: None,
+                        },
+                        EvidenceCitation {
+                            source_id: ibu.statement_id.clone(),
+                            source_kind: "medication_statement".into(),
+                            event_time: ibu.effective_start.map(|d| d.to_string()),
+                            known_time: ibu.asserted_at.map(|d| d.to_rfc3339()),
+                            quote_or_value: format!(
+                                "{} ({}, start: {:?})",
+                                ibu.drug_name, ibu.certainty, ibu.effective_start
+                            ),
+                            sha256: None,
+                        },
+                    ],
+                    document_search_score: None,
+                    structured_result_available: Some(true),
+                    duplicate_lineage_ids: Vec::new(),
+                    human_review_required: true,
+                    prescribing_or_clearance_issued: false,
+                };
+            }
+            Some(true) => {
+                if matches!(
+                    certainty_lower.as_str(),
+                    "uncertain" | "unverified" | "possible"
+                ) {
+                    return EvidenceEvaluationResult {
+                        outcome: EvidenceOutcome::UseUnresolved,
+                        rule_id: WARFARIN_NSAID_RULE_ID.into(),
+                        reference_id: Some(REF_DAILYMED_IBUPROFEN.reference_id.into()),
+                        reference_revision: Some(REF_DAILYMED_IBUPROFEN.revision.into()),
+                        reference_excerpt_sha256: Some(REF_DAILYMED_IBUPROFEN.excerpt_sha256()),
+                        headline: "Use unresolved: overlapping NSAID intake certainty is uncertain"
+                            .into(),
+                        explanation: format!(
+                            "Warfarin ({}) is active, but NSAID statement ({}) has '{}' certainty. Human verification required without claiming confirmed overlap.",
+                            warf.order_id, ibu.statement_id, ibu.certainty
+                        ),
+                        policy_note: Some("Uncertain reported use is escalated rather than asserted as confirmed overlap.".into()),
+                        citations: Vec::new(),
+                        document_search_score: None,
+                        structured_result_available: Some(true),
+                        duplicate_lineage_ids: Vec::new(),
+                        human_review_required: true,
+                        prescribing_or_clearance_issued: false,
+                    };
+                }
+                return EvidenceEvaluationResult {
+                    outcome: EvidenceOutcome::Review,
+                    rule_id: WARFARIN_NSAID_RULE_ID.into(),
+                    reference_id: Some(REF_DAILYMED_IBUPROFEN.reference_id.into()),
+                    reference_revision: Some(REF_DAILYMED_IBUPROFEN.revision.into()),
+                    reference_excerpt_sha256: Some(REF_DAILYMED_IBUPROFEN.excerpt_sha256()),
+                    headline:
+                        "Review required: active warfarin overlaps reported current NSAID use"
+                            .into(),
+                    explanation: format!(
+                        "Documented active warfarin ({}) overlaps reported current {} use ({}). DailyMed prescribing information notes elevated GI bleeding risk with concomitant anticoagulant and NSAID use. Routed for clinician/pharmacist review; no treatment advice issued.",
+                        warf.order_id, ibu.drug_name, ibu.statement_id
+                    ),
+                    policy_note: Some(REF_DAILYMED_IBUPROFEN.policy_distinction.into()),
+                    citations: vec![
+                        EvidenceCitation {
+                            source_id: warf.order_id.clone(),
+                            source_kind: "medication_order".into(),
+                            event_time: warf.start_date.map(|d| d.to_string()),
+                            known_time: warf.authored_on.map(|d| d.to_string()),
+                            quote_or_value: format!("{} (active)", warf.drug_name),
+                            sha256: None,
+                        },
+                        EvidenceCitation {
+                            source_id: ibu.statement_id.clone(),
+                            source_kind: "medication_statement".into(),
+                            event_time: ibu.effective_start.map(|d| d.to_string()),
+                            known_time: ibu.asserted_at.map(|d| d.to_rfc3339()),
+                            quote_or_value: format!("{} ({})", ibu.drug_name, ibu.certainty),
+                            sha256: None,
+                        },
+                    ],
+                    document_search_score: None,
+                    structured_result_available: Some(true),
+                    duplicate_lineage_ids: Vec::new(),
+                    human_review_required: true,
+                    prescribing_or_clearance_issued: false,
+                };
+            }
+        }
     }
 
     // C09: Active warfarin + past ibuprofen ORDER only (no evidence of patient use!) -> USE_UNRESOLVED
@@ -789,7 +962,18 @@ pub fn evaluate_metformin_baseline_egfr(
     let mut invalid_reasons: Vec<(&NormalizedLabObservation, String)> = Vec::new();
 
     for obs in &known_egfr {
-        if obs.status.eq_ignore_ascii_case("entered-in-error") {
+        if obs.effective_at > obs.issued_at || obs.effective_at > as_of {
+            invalid_reasons.push((
+                obs,
+                format!(
+                    "Observation {} has impossible event/issue chronology (effective_at {} exceeds issued_at {} or as_of {}) and is discarded for verification.",
+                    obs.observation_id,
+                    obs.effective_at.to_rfc3339(),
+                    obs.issued_at.to_rfc3339(),
+                    as_of.to_rfc3339()
+                ),
+            ));
+        } else if obs.status.eq_ignore_ascii_case("entered-in-error") {
             invalid_reasons.push((
                 obs,
                 format!(

@@ -33,6 +33,7 @@ import {
 import { WhatChangedCard } from "./WhatChangedCard";
 
 interface ClinicalWorkspaceProps {
+  assistant: React.ReactNode;
   workspace: ClinicalWorkspaceView;
   extracting: boolean;
   submittingDecision: boolean;
@@ -84,19 +85,19 @@ function getSharingBadge(status: string | undefined, isWithdrawal = false) {
         };
       case "published_verified":
         return {
-          label: "Withdrawal verified",
+          label: "Earlier report removed",
           classes: "bg-[#EDF7F1] text-[#1F6E4A] ring-1 ring-[#B9DFC8]",
           icon: CheckCircle2,
         };
       case "rejected":
         return {
-          label: "Withdrawal declined",
+          label: "Earlier report kept",
           classes: "bg-[#F1F2EC] text-[#53625A] ring-1 ring-[#CBD0C6]",
           icon: XCircle,
         };
       case "verification_failed":
         return {
-          label: "Update paused",
+          label: "Update on hold",
           classes: "bg-[#FDF2F2] text-[#A63232] ring-1 ring-[#F0C4C4]",
           icon: AlertTriangle,
         };
@@ -112,7 +113,7 @@ function getSharingBadge(status: string | undefined, isWithdrawal = false) {
     case "approved_queued":
     case "publishing":
       return {
-        label: "Waiting for sharing",
+        label: "Sending to Pharmacy",
         classes: "bg-[#E8EFE8] text-[#34594D] ring-1 ring-[#CDDDCF]",
         icon: Clock,
       };
@@ -130,7 +131,7 @@ function getSharingBadge(status: string | undefined, isWithdrawal = false) {
       };
     case "rejected":
       return {
-        label: "Not shared · Declined",
+        label: "Sharing declined",
         classes: "bg-[#FDF2F2] text-[#A63232] ring-1 ring-[#F0C4C4]",
         icon: XCircle,
       };
@@ -142,7 +143,7 @@ function getSharingBadge(status: string | undefined, isWithdrawal = false) {
       };
     case "verification_failed":
       return {
-        label: "Delivery paused",
+        label: "Sharing on hold",
         classes: "bg-[#FDF2F2] text-[#A63232] ring-1 ring-[#F0C4C4]",
         icon: AlertTriangle,
       };
@@ -156,6 +157,7 @@ function getSharingBadge(status: string | undefined, isWithdrawal = false) {
 }
 
 export function ClinicalWorkspace({
+  assistant,
   workspace,
   extracting,
   submittingDecision,
@@ -303,6 +305,8 @@ export function ClinicalWorkspace({
         </div>
       </section>
 
+      {assistant}
+
       {/* Family-History-Only Notice (e.g. P-102 control — never converts family history to patient allergy) */}
       {noPatientAssertionNotice && (
         <div
@@ -312,7 +316,7 @@ export function ClinicalWorkspace({
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.9} />
           <div>
             <p className="font-semibold text-[#28352F]">
-              No personal reaction found — family history only
+              The reaction was reported for a family member
             </p>
             <p className="mt-0.5 text-[13px] leading-relaxed text-[#3D5247]">
               {noPatientAssertionNotice}
@@ -329,7 +333,7 @@ export function ClinicalWorkspace({
         >
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.9} />
           <div>
-            <p className="font-semibold">Please review the refreshed details</p>
+            <p className="font-semibold">Check the latest details</p>
             <p className="mt-0.5 text-[13px] leading-relaxed">{decisionError}</p>
           </div>
         </div>
@@ -385,8 +389,7 @@ export function ClinicalWorkspace({
                     Checking both notes…
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Comparing {workspace.patient_name}’s dated visit notes and validating the exact
-                    source wording.
+                    Comparing {workspace.patient_name}’s visit notes and checking the original wording.
                   </p>
                 </>
               ) : !latestFact ? (
@@ -395,18 +398,16 @@ export function ClinicalWorkspace({
                     Two visit notes are ready to compare
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Check for medication reaction differences before Pharmacy reviews the proposed
-                    medicine.
+                    Choose Compare notes to see whether the two visits describe different reactions to medicine.
                   </p>
                 </>
               ) : canDecide && isWithdrawal ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    A signed addendum corrects the earlier reaction report.
+                    A signed note corrects the earlier report.
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Review the minimal withdrawal below before updating Pharmacy. Family history
-                    and clinician signature stay clinical-only.
+                    Review the correction below. If you approve it, Pharmacy will see that the earlier report was wrong. Family details and the signature stay private.
                   </p>
                 </>
               ) : canDecide ? (
@@ -417,27 +418,25 @@ export function ClinicalWorkspace({
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
                     One visit reports no known drug allergies. A later note mentions a{" "}
                     {manifestationLower} after {latestFact.substance.toLowerCase()}.{" "}
-                    {isUnconfirmed ? "The cause is unconfirmed." : "Review the recorded details."}
+                    {isUnconfirmed ? "The cause is unconfirmed." : "Check the details against the original notes."}
                   </p>
                 </>
               ) : (isWaiting || isUncertain) && isWithdrawal ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    Update pending — earlier report blocked immediately.
+                    The earlier report is blocked while Pharmacy gets the correction.
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Dependent alerts and handoffs are already marked outdated. Waiting for the
-                    withdrawal to finish verifying in shared care.
+                    Alerts and handoff notes based on that report are now out of date. Wait for delivery before asking Pharmacy to check again.
                   </p>
                 </>
               ) : isWaiting ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    Approved. Waiting for sharing to finish.
+                    Approved. Sending the summary to Pharmacy.
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    The approved summary is queued for the sharing publisher. No repeat action is
-                    needed.
+                    You don’t need to send it again. This page updates when delivery is confirmed.
                   </p>
                 </>
               ) : isUncertain ? (
@@ -446,22 +445,22 @@ export function ClinicalWorkspace({
                     We’re checking whether Pharmacy received the update.
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Delivery is being verified before Pharmacy can rely on this update.
+                    Please wait. Pharmacy can use the update once delivery is confirmed.
                   </p>
                 </>
               ) : isFailed ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    Delivery could not be verified.
+                    We couldn’t confirm delivery.
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    Sharing stopped for manual review. Pharmacy has not been given this update.
+                    Sharing is on hold. Check Activity before trying again.
                   </p>
                 </>
               ) : isPublished && isWithdrawal ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    Earlier report withdrawn from shared care
+                    Pharmacy can no longer use the earlier report
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
                     Receipt{" "}
@@ -469,9 +468,9 @@ export function ClinicalWorkspace({
                       {latestFact.receipt}
                     </span>
                     {latestFact.updated_at && (
-                      <> · Verified at {formatReadableTime(latestFact.updated_at)}</>
+                      <> · Confirmed at {formatReadableTime(latestFact.updated_at)}</>
                     )}
-                    . Withdrawing the earlier report does not establish medication safety.
+                    . Removing a report does not prove the medicine is safe.
                   </p>
                 </>
               ) : isPublished ? (
@@ -485,18 +484,18 @@ export function ClinicalWorkspace({
                       {latestFact.receipt}
                     </span>
                     {latestFact.updated_at && (
-                      <> · Verified at {formatReadableTime(latestFact.updated_at)}</>
+                      <> · Confirmed at {formatReadableTime(latestFact.updated_at)}</>
                     )}
-                    . Confirms delivery only — clinical verification remains separate.
+                    . Pharmacy received the report. The reaction still needs medical review.
                   </p>
                 </>
               ) : isRejected && isWithdrawal ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    You declined the withdrawal draft
+                    You chose to keep the earlier report
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    The earlier shared reaction report and current decisions remain active.
+                    Pharmacy can still see the original report. Decisions based on it remain in place.
                   </p>
                 </>
               ) : isRejected ? (
@@ -512,11 +511,10 @@ export function ClinicalWorkspace({
               ) : isStale ? (
                 <>
                   <h2 className="text-[17px] font-semibold tracking-[-0.01em] text-[#28352F]">
-                    The record changed. Review the latest version.
+                    The record changed. Check the new version.
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">
-                    A visit note changed before sharing completed. Compare the latest notes before
-                    deciding.
+                    Compare the updated notes before choosing what to share.
                   </p>
                 </>
               ) : null}
@@ -573,7 +571,7 @@ export function ClinicalWorkspace({
                 onClick={handleOpenReview}
                 className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-[10px] bg-[#34594D] px-4 py-2 text-[14px] font-semibold text-white transition-colors duration-150 hover:bg-[#27453B] sm:w-auto"
               >
-                Review withdrawal
+                Review removal
                 <ArrowRight className="h-4 w-4" strokeWidth={1.9} />
               </button>
             )}
@@ -590,7 +588,7 @@ export function ClinicalWorkspace({
                     {proposingCorrection ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                        Preparing withdrawal…
+                        Preparing the correction…
                       </>
                     ) : (
                       <>
@@ -609,9 +607,9 @@ export function ClinicalWorkspace({
                     >
                       {isWithdrawal
                         ? handoffRecord
-                          ? "View Pharmacy result"
-                          : "Re-check in Pharmacy demo"
-                        : "Check the Pharmacy demo"}
+                          ? "See Pharmacy’s check"
+                          : "Check again as Pharmacy"
+                        : "Open Pharmacy demo"}
                       <ArrowRight className="h-4 w-4" strokeWidth={1.9} />
                     </button>
                   )
@@ -705,7 +703,7 @@ export function ClinicalWorkspace({
               Visit history
             </h2>
             <p className="text-[13px] text-[#6E7D75]">
-              Full clinical notes stay closed until opened.
+              Select a visit to check the original wording.
             </p>
           </div>
 
@@ -719,7 +717,7 @@ export function ClinicalWorkspace({
               <span className="tabular-nums font-semibold text-[#28352F]">
                 {formatReadableDate(earlierDoc.observed_on)}
               </span>
-              <span>Earlier record</span>
+              <span>Earlier note</span>
               <span className="ml-2 h-px flex-1 bg-[#DCE0D8]" />
             </div>
             <div className="flex items-center gap-2">
@@ -733,7 +731,7 @@ export function ClinicalWorkspace({
               <span className="tabular-nums font-semibold text-[#28352F]">
                 {formatReadableDate(laterDoc.observed_on)}
               </span>
-              <span>{latestFact ? "Conflicting later report" : "Later record"}</span>
+              <span>{latestFact ? "Later note · Different account" : "Later note"}</span>
             </div>
           </div>
 
@@ -783,7 +781,7 @@ export function ClinicalWorkspace({
                       </blockquote>
                     ) : (
                       <p className="text-[14px] text-[#53625A]">
-                        Open the original note to read the full clinical entry.
+                        Open the note to read what the doctor wrote.
                       </p>
                     )}
                   </div>
@@ -802,7 +800,7 @@ export function ClinicalWorkspace({
                     {doc.private_marker_present && (
                       <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#53625A]">
                         <Lock className="h-3.5 w-3.5 shrink-0 text-[#668B76]" strokeWidth={1.8} />
-                        Private notes sealed
+                        Private details hidden
                       </span>
                     )}
                   </div>
@@ -825,7 +823,7 @@ export function ClinicalWorkspace({
                     </span>
                   </div>
                   <span className="rounded-md bg-[#E8EFE8] px-2 py-0.5 text-[11px] font-semibold text-[#34594D]">
-                    Attribution correction
+                    Who had the reaction?
                   </span>
                 </div>
                 <blockquote className="text-[14px] leading-relaxed text-[#28352F]">
@@ -839,11 +837,11 @@ export function ClinicalWorkspace({
                   className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3.5 py-1.5 text-[13px] font-medium text-[#28352F] transition-colors hover:border-[#34594D] hover:bg-[#F7F7F2] hover:text-[#34594D]"
                 >
                   <FileText className="h-3.5 w-3.5" strokeWidth={1.75} />
-                  Read signed addendum
+                  Read signed correction
                 </button>
                 <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#53625A]">
                   <Lock className="h-3.5 w-3.5 shrink-0 text-[#34594D]" strokeWidth={1.8} />
-                  Family history &amp; signature clinical-only
+                  Only the clinical team can see family details and the signature
                 </span>
               </div>
             </article>
@@ -866,7 +864,7 @@ export function ClinicalWorkspace({
               </h2>
             </div>
             <span className="text-[12px] font-medium text-[#53625A]">
-              Only this 1 summary leaves the private chart
+              Only this summary can go to Pharmacy
             </span>
           </div>
 
@@ -875,8 +873,8 @@ export function ClinicalWorkspace({
             {/* Left Half: Exact Proposed Information */}
             <div className="p-5 sm:p-6">
               <div className="rounded-[10px] border border-[#E3E5DF] bg-[#F7F7F2] px-3.5 py-2.5 text-[13px] text-[#53625A]">
-                <span className="font-semibold text-[#28352F]">Recipient: </span>
-                {latestFact.review.audience}. Billing is excluded.
+                <span className="font-semibold text-[#28352F]">Shared with: </span>
+                {latestFact.review.audience}. Billing cannot see this summary.
               </div>
 
               <dl className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -890,7 +888,7 @@ export function ClinicalWorkspace({
                   </dt>
                   <dd className="mt-0.5 text-[15px] font-semibold text-[#28352F]">
                     {isWithdrawal
-                      ? "Withdraw earlier report (entered in error)"
+                      ? "Remove the earlier report because it was incorrect"
                       : latestFact.manifestation.charAt(0).toUpperCase() +
                         latestFact.manifestation.slice(1)}
                   </dd>
@@ -907,7 +905,7 @@ export function ClinicalWorkspace({
                       isWithdrawal ? "text-[#A63232]" : "text-[#9A5B13]"
                     }`}
                   >
-                    {isWithdrawal ? "Correction status" : "Certainty"}
+                    {isWithdrawal ? "Correction status" : "Is it confirmed?"}
                   </dt>
                   <dd
                     className={`mt-0.5 text-[14px] font-semibold ${
@@ -917,7 +915,7 @@ export function ClinicalWorkspace({
                     {isWithdrawal
                       ? `Supersedes v${latestFact.supersedes_version ?? 1}`
                       : isUnconfirmed
-                        ? "Unconfirmed (reported only)"
+                        ? "No. The reaction was reported only."
                         : latestFact.verification}
                   </dd>
                 </div>
@@ -932,7 +930,7 @@ export function ClinicalWorkspace({
               {/* Progressive Disclosure: Exact Canonical JSON & Integrity */}
               <details className="mt-4 rounded-[10px] border border-[#E3E5DF] bg-[#F7F7F2] p-3.5 text-[13px] text-[#53625A]">
                 <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-[#34594D]">
-                  <span>Inspect exact shared data</span>
+                  <span>See exactly what is shared</span>
                   <ChevronDown className="h-4 w-4 shrink-0" strokeWidth={1.8} />
                 </summary>
                 <div className="mt-3 space-y-2.5 border-t border-[#E3E5DF] pt-3">
@@ -949,11 +947,11 @@ export function ClinicalWorkspace({
                     <dd className="font-mono-data text-[#28352F]">
                       {latestFact.fact_id} (v{latestFact.version})
                     </dd>
-                    <dt className="text-[#6E7D75]">Destination</dt>
+                    <dt className="text-[#6E7D75]">Sent to</dt>
                     <dd className="font-mono-data text-[#28352F]">{latestFact.review.destination}</dd>
-                    <dt className="text-[#6E7D75]">Policy</dt>
+                    <dt className="text-[#6E7D75]">Sharing rule</dt>
                     <dd className="font-mono-data text-[#53625A]">{latestFact.review.policy}</dd>
-                    <dt className="text-[#6E7D75]">Payload SHA-256</dt>
+                    <dt className="text-[#6E7D75]">Summary fingerprint (SHA-256)</dt>
                     <dd className="break-all font-mono-data text-[#53625A]">
                       {latestFact.approved_payload_sha256}
                     </dd>
@@ -982,13 +980,13 @@ export function ClinicalWorkspace({
                 </div>
                 <p className="text-[14px] leading-relaxed text-[#46564E]">
                   {isWithdrawal
-                    ? "The addendum’s family-member attribution and clinician signature remain strictly inside the clinical workspace. Pharmacy receives only the withdrawal of the earlier patient assertion."
-                    : "Complete hospital narratives and unrelated personal or family history remain strictly inside the clinical workspace and are never sent to Pharmacy or Billing."}
+                    ? "Pharmacy sees that the earlier report was withdrawn. Only the clinical team sees who had the reaction and who signed the correction."
+                    : "Pharmacy gets the summary only. Full notes and personal details stay in the patient chart."}
                 </p>
                 <div className="rounded-[10px] border border-[#D4E2D5] bg-white/85 p-3.5 text-[13px] leading-relaxed text-[#53625A]">
                   {isWithdrawal
-                    ? "Approving withdrawal blocks the earlier report immediately, marks dependent alerts and handoffs outdated, and does not establish medication safety."
-                    : "Approval authorizes sharing this summary only. It does not confirm the reaction or clear any proposed medication."}
+                    ? "Approving removes the report from use right away. Any alert or handoff based on it becomes out of date. The medicine still needs review."
+                    : "Approving lets Pharmacy see this summary. The reaction still needs review, and the medicine has not been cleared."}
                 </div>
               </div>
 
@@ -1026,11 +1024,11 @@ export function ClinicalWorkspace({
                   {outbox && (
                     <details className="mt-2 text-[12px] text-[#6E7D75]">
                       <summary className="cursor-pointer font-medium text-[#34594D]">
-                        Delivery receipt details
+                        Delivery details
                       </summary>
                       <dl className="mt-2 space-y-1 font-mono-data text-[11px] text-[#53625A]">
-                        <div>Publication: {outbox.publication_id}</div>
-                        <div>State: {outbox.state}</div>
+                        <div>Delivery ID: {outbox.publication_id}</div>
+                        <div>Status: {outbox.state}</div>
                         {outbox.remote_memory_id && (
                           <div>Shared record: {outbox.remote_memory_id}</div>
                         )}
@@ -1055,7 +1053,7 @@ export function ClinicalWorkspace({
                 className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-[10px] border border-[#CBD0C6] bg-white px-4 py-2 text-[14px] font-medium text-[#28352F] transition-colors hover:border-[#F0C4C4] hover:bg-[#FDF2F2] hover:text-[#A63232] disabled:opacity-60"
               >
                 <XCircle className="h-4 w-4" strokeWidth={1.8} />
-                {isWithdrawal ? "Don’t withdraw" : "Don’t share"}
+                {isWithdrawal ? "Keep earlier report" : "Don’t share"}
               </button>
               <button
                 type="button"
@@ -1071,7 +1069,7 @@ export function ClinicalWorkspace({
                 ) : (
                   <>
                     <Send className="h-4 w-4" strokeWidth={1.85} />
-                    {isWithdrawal ? "Approve withdrawal" : "Approve and share"}
+                    {isWithdrawal ? "Approve removal" : "Approve and share"}
                   </>
                 )}
               </button>
@@ -1089,16 +1087,16 @@ export function ClinicalWorkspace({
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="max-w-[58ch]">
               <h2 className="text-[15px] font-semibold text-[#28352F]">
-                {isWithdrawal ? "Revised clinical handoff" : "Clinical handoff note"}
+                {isWithdrawal ? "Updated note for the next care team" : "Note for the next care team"}
               </h2>
               <p className="mt-1 text-[14px] leading-relaxed text-[#53625A]">
                 {pharmacyAlert
                   ? isWithdrawal
-                    ? "Pharmacy completed a fresh check after withdrawal. Save a revised cited handoff documenting the withdrawal and what remains unknown."
-                    : "Pharmacy flagged the proposed antibiotic for human review. Save a cited handoff note linked to this verified Pharmacy decision."
+                    ? "Pharmacy checked again after the correction. Save a new handoff note that explains what changed and what is still unknown."
+                    : "Pharmacy flagged this medicine for review. Save a handoff note so the next care team can see why."
                   : isWithdrawal
-                    ? "After Pharmacy re-checks shared history for the verified withdrawal, you can save the revised clinical handoff."
-                    : `After Pharmacy completes its fresh-session check, you can save a cited handoff note in ${workspace.patient_name}’s clinical record.`}
+                    ? "Ask Pharmacy to check again after the correction. Then save an updated handoff note."
+                    : `Ask Pharmacy to check the medicine. Then save a note for the next team in ${workspace.patient_name}’s chart.`}
               </p>
               {handoffRecord && (
                 <div className="mt-3 space-y-2">
@@ -1134,8 +1132,8 @@ export function ClinicalWorkspace({
               {creatingHandoff
                 ? "Saving handoff…"
                 : isWithdrawal
-                  ? "Prepare revised handoff"
-                  : "Save clinical handoff"}
+                  ? "Prepare updated handoff"
+                  : "Save handoff note"}
             </button>
           </div>
         </section>
@@ -1150,11 +1148,10 @@ export function ClinicalWorkspace({
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="max-w-[58ch]">
               <h2 className="text-[15px] font-semibold text-[#28352F]">
-                Correction addendum available
+                Try a correction in this demo
               </h2>
               <p className="mt-1 text-[14px] leading-relaxed text-[#46564E]">
-                Simulate a dated, signed clinical addendum arriving to clarify that the reported
-                penicillin reaction belonged to a family member—not {workspace.patient_name}.
+                Load a signed note showing that the reaction to penicillin happened to a family member instead of {workspace.patient_name}.
               </p>
             </div>
             <button
@@ -1166,12 +1163,12 @@ export function ClinicalWorkspace({
               {loadingAddendum ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" strokeWidth={2} />
-                  Loading addendum…
+                  Loading correction…
                 </>
               ) : (
                 <>
                   <FileText className="h-4 w-4" strokeWidth={1.85} />
-                  Load signed addendum
+                  Load signed correction
                 </>
               )}
             </button>

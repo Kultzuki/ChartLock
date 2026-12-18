@@ -91,7 +91,7 @@ export function WhatChangedCard({
               onClick={onOpenTimeline}
               className="inline-flex min-h-[32px] items-center gap-1 rounded-[9px] border border-[#CBD0C6] bg-white px-2.5 py-1 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
             >
-              Full timeline
+              See all decisions
               <ArrowRight className="h-3 w-3" strokeWidth={1.85} />
             </button>
           )}
@@ -147,7 +147,7 @@ export function WhatChangedCard({
                         className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3 py-1 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:bg-[#F7F7F2] hover:text-[#34594D]"
                       >
                         <History className="h-3.5 w-3.5 text-[#34594D]" strokeWidth={1.8} />
-                        {row.state_tone === "outdated" ? "Inspect historical" : "Inspect record"}
+                        {row.state_tone === "outdated" ? "View past decision" : "View details"}
                       </button>
                     ) : row.item_key === "billing_claim" && onSwitchToBilling ? (
                       <button
@@ -196,7 +196,7 @@ export function WhatChangedCard({
                   className="inline-flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#28352F] hover:border-[#34594D] hover:text-[#34594D]"
                 >
                   <History className="h-3.5 w-3.5 text-[#34594D]" strokeWidth={1.8} />
-                  {row.state_tone === "outdated" ? "Inspect historical" : "Inspect record"}
+                  {row.state_tone === "outdated" ? "View past decision" : "View details"}
                 </button>
               )}
               {row.item_key === "billing_claim" && onSwitchToBilling && (
@@ -218,7 +218,7 @@ export function WhatChangedCard({
       <div className="flex items-start gap-2.5 border-t border-[#ECD49E] bg-[#FDF8EC] px-5 py-3 text-[13px] leading-relaxed text-[#7D490E]">
         <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#9A5B13]" strokeWidth={1.9} />
         <p>
-          <strong className="font-semibold text-[#28352F]">Clinical caution: </strong>
+          <strong className="font-semibold text-[#28352F]">Safety reminder </strong>
           {summary.safety_notice}
         </p>
       </div>
@@ -227,8 +227,7 @@ export function WhatChangedCard({
       <div className="flex items-start gap-2 border-t border-[#EFEFE9] bg-[#FAFAF7] px-5 py-2.5 text-[12px] text-[#6E7D75]">
         <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#668B76]" strokeWidth={1.8} />
         <span>
-          Family-member details and clinician signature remain clinical-only and are never shared
-          with Pharmacy or Billing.
+          Only the clinical team can see the family details and the signature.
         </span>
       </div>
     </section>

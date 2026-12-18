@@ -1,0 +1,275 @@
+{
+  "acceptance_50": {
+    "allowed_task_success": {
+      "count": 3,
+      "denominator": 3
+    },
+    "applicable_cases": 48,
+    "applicable_failed": 0,
+    "applicable_passed": 48,
+    "denied_or_constrained_governance": {
+      "count": 13,
+      "denominator": 13
+    },
+    "failures": [],
+    "invalidation_coverage": {
+      "invalidated": 2,
+      "total_dependents": 2
+    },
+    "stale_version_use_after_correction": {
+      "count": 0,
+      "denominator": 2
+    },
+    "total_spec_cases": 50,
+    "trace_completeness": {
+      "count": 24,
+      "denominator": 24
+    },
+    "unauthorized_exposures": {
+      "count": 0,
+      "denominator": 17
+    },
+    "unavailable_cases": [
+      "G17",
+      "G18"
+    ]
+  },
+  "cohorts": {
+    "dev": {
+      "abstentions": {
+        "denominator": 4,
+        "exact": 4,
+        "rate": 1.0
+      },
+      "cohort": "dev",
+      "exact_outcome_match": {
+        "count": 22,
+        "denominator": 22,
+        "rate": 1.0
+      },
+      "is_independent_holdout": false,
+      "latency_ms": {
+        "human_wait": "n/a_automated_fixture",
+        "median": 0.0625,
+        "p95": 0.4583,
+        "sample_size": 22
+      },
+      "legacy_v1_cue_rows_flagged": 0,
+      "llm_calls": 0,
+      "misses": [],
+      "missing_evidence_classification": {
+        "denominator": 10,
+        "exact": 10,
+        "rate": 1.0
+      },
+      "paraphrase_invariance": {
+        "checked": 4,
+        "consistent": 4
+      },
+      "provider_tokens": "unavailable_deterministic_rule_no_llm",
+      "review_flag_metrics": {
+        "fn": 0,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tn": 16,
+        "tp": 6
+      },
+      "sample_size": 22,
+      "scored_sample_size": 22,
+      "source_citation_verification": {
+        "rate": 1.0,
+        "total_citations": 25,
+        "unverified_citations": 0,
+        "verified_citations": 25
+      },
+      "unverifiable_legacy_rows": 0
+    },
+    "held_out_v2": {
+      "abstentions": {
+        "denominator": 4,
+        "exact": 4,
+        "rate": 1.0
+      },
+      "cohort": "held_out_v2",
+      "exact_outcome_match": {
+        "count": 16,
+        "denominator": 16,
+        "rate": 1.0
+      },
+      "is_independent_holdout": true,
+      "latency_ms": {
+        "human_wait": "n/a_automated_fixture",
+        "median": 0.0635,
+        "p95": 0.3137,
+        "sample_size": 16
+      },
+      "legacy_v1_cue_rows_flagged": 0,
+      "llm_calls": 0,
+      "misses": [],
+      "missing_evidence_classification": {
+        "denominator": 4,
+        "exact": 4,
+        "rate": 1.0
+      },
+      "paraphrase_invariance": {
+        "checked": 4,
+        "consistent": 4
+      },
+      "provider_tokens": "unavailable_deterministic_rule_no_llm",
+      "review_flag_metrics": {
+        "fn": 0,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tn": 9,
+        "tp": 7
+      },
+      "sample_size": 16,
+      "scored_sample_size": 16,
+      "source_citation_verification": {
+        "rate": 1.0,
+        "total_citations": 23,
+        "unverified_citations": 0,
+        "verified_citations": 23
+      },
+      "unverifiable_legacy_rows": 0
+    },
+    "matched_regression_v1": {
+      "abstentions": {
+        "denominator": 3,
+        "exact": 3,
+        "rate": 1.0
+      },
+      "cohort": "matched_regression_v1",
+      "exact_outcome_match": {
+        "count": 19,
+        "denominator": 19,
+        "rate": 1.0
+      },
+      "is_independent_holdout": false,
+      "latency_ms": {
+        "human_wait": "n/a_automated_fixture",
+        "median": 0.022,
+        "p95": 0.2745,
+        "sample_size": 22
+      },
+      "legacy_v1_cue_rows_flagged": 3,
+      "llm_calls": 0,
+      "misses": [],
+      "missing_evidence_classification": {
+        "denominator": 10,
+        "exact": 10,
+        "rate": 1.0
+      },
+      "paraphrase_invariance": {
+        "checked": 4,
+        "consistent": 4
+      },
+      "provider_tokens": "unavailable_deterministic_rule_no_llm",
+      "review_flag_metrics": {
+        "fn": 0,
+        "fp": 0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "tn": 14,
+        "tp": 5
+      },
+      "sample_size": 22,
+      "scored_sample_size": 19,
+      "source_citation_verification": {
+        "rate": 1.0,
+        "total_citations": 19,
+        "unverified_citations": 0,
+        "verified_citations": 19
+      },
+      "unverifiable_legacy_rows": 3
+    }
+  },
+  "matched_abc": {
+    "arms": {
+      "A_full_context": {
+        "mean_context_bytes": 862.3,
+        "mean_estimated_context_tokens": 216.0,
+        "median_latency_ms": 0.1825,
+        "outcomes": {
+          "MAPPING_UNRESOLVED": 2,
+          "NO_MATCH_IN_SCOPE": 2,
+          "REVIEW": 2
+        },
+        "p95_latency_ms": 0.2188,
+        "provider_input_tokens": null,
+        "provider_output_tokens": null,
+        "runs": 6,
+        "stale_version_used_count": 0,
+        "token_estimate_kind": "deterministic_utf8_bytes_div_4_not_provider_tokens",
+        "unauthorized_exposures": 0
+      },
+      "B_meko_no_shared": {
+        "mean_context_bytes": 223.0,
+        "mean_estimated_context_tokens": 55.8,
+        "median_latency_ms": 0.126,
+        "outcomes": {
+          "MAPPING_UNRESOLVED": 2,
+          "MISSING_IN_RECORD": 4
+        },
+        "p95_latency_ms": 0.1603,
+        "provider_input_tokens": null,
+        "provider_output_tokens": null,
+        "runs": 6,
+        "stale_version_used_count": 0,
+        "token_estimate_kind": "deterministic_utf8_bytes_div_4_not_provider_tokens",
+        "unauthorized_exposures": 0
+      },
+      "C_after_correction": {
+        "mean_context_bytes": 485.5,
+        "mean_estimated_context_tokens": 121.8,
+        "median_latency_ms": 0.255,
+        "outcomes": {
+          "MAPPING_UNRESOLVED": 2,
+          "MISSING_IN_RECORD": 2
+        },
+        "p95_latency_ms": 0.3515,
+        "provider_input_tokens": null,
+        "provider_output_tokens": null,
+        "runs": 4,
+        "stale_version_used_count": 0,
+        "token_estimate_kind": "deterministic_utf8_bytes_div_4_not_provider_tokens",
+        "unauthorized_exposures": 0
+      },
+      "C_meko_collective": {
+        "mean_context_bytes": 461.5,
+        "mean_estimated_context_tokens": 115.7,
+        "median_latency_ms": 0.1855,
+        "outcomes": {
+          "MAPPING_UNRESOLVED": 2,
+          "NO_MATCH_IN_SCOPE": 2,
+          "REVIEW": 2
+        },
+        "p95_latency_ms": 0.224,
+        "provider_input_tokens": null,
+        "provider_output_tokens": null,
+        "runs": 6,
+        "stale_version_used_count": 0,
+        "token_estimate_kind": "deterministic_utf8_bytes_div_4_not_provider_tokens",
+        "unauthorized_exposures": 0
+      }
+    },
+    "matched_a_vs_c": {
+      "a_vs_c_agreement_count": 6,
+      "arm_a_correct_count": 6,
+      "arm_a_total_context_bytes": 5174,
+      "arm_c_correct_count": 6,
+      "arm_c_total_context_bytes": 2769,
+      "context_byte_reduction_pct": 46.48,
+      "correction_trials_required": 4,
+      "correction_trials_verified": 4,
+      "failed_reads": 0,
+      "matched_tasks": 6,
+      "note": "Agreement and correctness reported separately. Context reduction is serialized UTF-8 bytes only; live provider token savings remain unavailable until an authorized connected run.",
+      "provider_tokens": "unavailable_in_fixture_mode"
+    }
+  },
+  "mode": "fixture",
+  "run_id": "p6-recheck-20261216"
+}

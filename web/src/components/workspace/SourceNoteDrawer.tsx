@@ -26,7 +26,7 @@ function renderNoteLine(
       >
         <div className="mb-1.5 flex items-center gap-1.5 font-sans text-[12px] font-semibold text-[#28352F]">
           <Lock className="h-3.5 w-3.5 shrink-0 text-[#34594D]" strokeWidth={1.8} />
-          Private clinical detail · Never shared with Pharmacy or Billing
+          Private · Only the clinical team can see this
         </div>
         <p className="font-clinical text-[15px] leading-[1.7] text-[#324039]">{line}</p>
       </div>
@@ -99,7 +99,7 @@ export function SourceNoteDrawer({
 
   return (
     <div
-      className="animate-backdrop fixed inset-0 z-50 flex justify-end bg-[#1F2B25]/40 lg:top-[57px] lg:z-30"
+      className="animate-backdrop fixed inset-0 z-50 flex justify-end bg-[#1F2B25]/40"
       onClick={onClose}
     >
       <div
@@ -145,7 +145,7 @@ export function SourceNoteDrawer({
 
           <details className="mt-8 rounded-[10px] border border-[#E3E5DF] bg-[#F7F7F2] p-4 text-[13px] text-[#53625A]">
             <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-[#28352F]">
-              <span>Source &amp; integrity details</span>
+              <span>About this note</span>
               <ChevronDown className="h-4 w-4 text-[#6E7D75]" strokeWidth={1.75} />
             </summary>
             <dl className="mt-3 grid grid-cols-[110px_1fr] gap-y-2 border-t border-[#E3E5DF] pt-3 text-[12px]">
@@ -153,9 +153,9 @@ export function SourceNoteDrawer({
               <dd className="font-mono-data text-[#28352F]">{doc.document_id}</dd>
               <dt className="text-[#6E7D75]">Version</dt>
               <dd className="font-mono-data text-[#28352F]">v{doc.version}</dd>
-              <dt className="text-[#6E7D75]">Observed</dt>
+              <dt className="text-[#6E7D75]">Visit date</dt>
               <dd className="font-mono-data text-[#28352F]">{doc.observed_on}</dd>
-              <dt className="text-[#6E7D75]">SHA-256</dt>
+              <dt className="text-[#6E7D75]">File fingerprint (SHA-256)</dt>
               <dd className="break-all font-mono-data text-[#53625A]">{doc.content_sha256}</dd>
             </dl>
           </details>
@@ -168,7 +168,7 @@ export function SourceNoteDrawer({
             onClick={onClose}
             className="inline-flex min-h-[42px] w-full items-center justify-center rounded-[10px] bg-[#34594D] px-5 py-2 text-[14px] font-semibold text-white transition-colors hover:bg-[#27453B] sm:w-auto"
           >
-            Back to case
+            Back to patient chart
           </button>
         </div>
       </div>

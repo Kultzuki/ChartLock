@@ -3,7 +3,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
-const SHOTS_DIR = path.resolve(__dirname, "../../../docs/phase-4/regressions");
+const SHOTS_DIR = path.resolve(
+  __dirname,
+  process.env.CHARTLOCK_SHOTS_DIR
+    ? path.join(process.env.CHARTLOCK_SHOTS_DIR, "regressions")
+    : "../../../docs/phase-4-repair/regressions"
+);
 const PRIVATE_MARKER = "PRIVATE-SYNTH-P101-MARKER-7429";
 
 async function assertNoHorizontalOverflow(page: Page, label: string) {
@@ -60,7 +65,7 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   await page.getByRole("button", { name: "Compare notes" }).click();
   await page.getByRole("button", { name: "Review what to share" }).click();
   await page.getByRole("button", { name: "Approve and share" }).click();
-  await expect(page.getByText("Approved. Waiting for sharing to finish.")).toBeVisible();
+  await expect(page.getByText("Approved. Sending the summary to Pharmacy.")).toBeVisible();
   expect(runWorker()).toBe(0);
   await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible({
     timeout: 15_000,
@@ -80,28 +85,28 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
     .getByRole("button", { name: "Billing" })
     .click();
   await expect(page.getByText("CLM-101-8842")).toBeVisible();
-  await expect(page.getByText("Current · Independent")).toBeVisible();
-  await page.getByText("Independent claim record details").click();
+  await expect(page.getByText("Up to date")).toBeVisible();
+  await page.getByText("Claim details and checks").click();
   const billingRecordBefore = await page
     .locator("dt, div")
     .filter({ hasText: /^Record ID:/ })
     .first()
     .innerText();
-  await expect(page.getByText("Clinical dependencies: 0")).toBeVisible();
+  await expect(page.getByText("Medical records used: 0")).toBeVisible();
 
   // Back to Clinical -> Save cited handoff for v1
   await page
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Clinical" })
     .click();
-  await expect(page.getByRole("button", { name: "Save clinical handoff" })).toBeEnabled();
-  await page.getByRole("button", { name: "Save clinical handoff" }).click();
+  await expect(page.getByRole("button", { name: "Save handoff note" })).toBeEnabled();
+  await page.getByRole("button", { name: "Save handoff note" }).click();
   await expect(page.getByText("Handoff saved and verified")).toBeVisible();
 
   // Step 2: Load signed clinical addendum & inspect clinical-only details in SourceNoteDrawer
-  await page.getByRole("button", { name: "Load signed addendum" }).click();
-  await expect(page.getByRole("button", { name: "Read signed addendum" })).toBeVisible();
-  await page.getByRole("button", { name: "Read signed addendum" }).click();
+  await page.getByRole("button", { name: "Load signed correction" }).click();
+  await expect(page.getByRole("button", { name: "Read signed correction" })).toBeVisible();
+  await page.getByRole("button", { name: "Read signed correction" }).click();
   const addendumDialog = page.getByRole("dialog", { name: /Signed Clinical Addendum/i });
   await expect(addendumDialog).toBeVisible();
   await expect(addendumDialog.getByText(/patient's mother/i)).toBeVisible();
@@ -115,7 +120,7 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   await expect(reviewRegion).toBeVisible();
   await expect(reviewRegion.getByText("Family details and signature stay private.")).toBeVisible();
 
-  await reviewRegion.locator("summary", { hasText: "Inspect exact shared data" }).click();
+  await reviewRegion.locator("summary", { hasText: "See exactly what is shared" }).click();
   const withdrawalCanonical = await page.getByTestId("canonical").innerText();
   expect(withdrawalCanonical.toLowerCase()).not.toContain("mother");
   expect(withdrawalCanonical.toLowerCase()).not.toContain("family");
@@ -127,16 +132,16 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   });
 
   // Reject first draft -> leaves v1 and decisions active
-  await page.getByRole("button", { name: /Don’t withdraw/i }).click();
-  await expect(page.getByText("You declined the withdrawal draft")).toBeVisible();
+  await page.getByRole("button", { name: /Keep earlier report/i }).click();
+  await expect(page.getByText("You chose to keep the earlier report")).toBeVisible();
 
   // Re-propose withdrawal (allocates v3 safely) and approve!
   await page.getByRole("button", { name: "Review correction again" }).click();
-  await page.getByRole("button", { name: "Approve withdrawal" }).click();
+  await page.getByRole("button", { name: "Approve removal" }).click();
 
   // Step 4: Visible "Update pending" interval + What changed? summary (no Billing claim ID in Clinical!)
   await expect(
-    page.getByRole("heading", { name: "Update pending — earlier report blocked immediately." })
+    page.getByRole("heading", { name: "The earlier report is blocked while Pharmacy gets the correction." })
   ).toBeVisible();
   const whatChangedRegion = page.getByRole("region", { name: "What changed after correction" });
   await expect(whatChangedRegion).toBeVisible();
@@ -178,19 +183,19 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   // Historical outdated alert is separated; active evaluation does NOT show stale "Review required".
   await page.reload();
   await expect(
-    page.getByRole("heading", { name: "Shared update verified — fresh check required" })
+    page.getByRole("heading", { name: "The correction arrived. Check again." })
   ).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole("heading", { name: "Review required" })).toHaveCount(0);
-  await expect(page.getByText("Historical — Outdated")).toBeVisible();
+  await expect(page.getByText("Out of date", { exact: true })).toBeVisible();
   await page.screenshot({
     path: path.join(SHOTS_DIR, "p2r-pharmacy-recheck-gap-1440.png"),
     fullPage: true,
   });
 
-  // Pharmacy fresh check -> Earlier report withdrawn · History unresolved + replay own outdated alert
+  // Pharmacy fresh check -> Earlier report removed · History still unclear + replay own outdated alert
   await page.getByRole("button", { name: "Check shared history" }).click();
   await expect(
-    page.getByRole("heading", { name: "Earlier report withdrawn · History unresolved" })
+    page.getByRole("heading", { name: "Earlier report removed · History still unclear" })
   ).toBeVisible();
   const pharmWithdrawnHtml = await page.content();
   expect(pharmWithdrawnHtml.toLowerCase()).not.toContain("mother");
@@ -203,14 +208,14 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
 
   // Pharmacy historical replay of its own outdated alert (no clinical notes!)
   const pharmReplayBtn = page.getByRole("button", {
-    name: /Inspect outdated alert \(Historical\)/i,
+    name: /View earlier alert/i,
   });
   await expect(pharmReplayBtn).toBeVisible();
   await pharmReplayBtn.click();
   const pharmReplayDialog = page.getByRole("dialog");
-  await expect(pharmReplayDialog.getByText("Historical — Not current")).toBeVisible();
-  await expect(pharmReplayDialog.getByText("No live AI rerun")).toBeVisible();
-  await expect(pharmReplayDialog.getByText("Medical record versions used")).toHaveCount(0);
+  await expect(pharmReplayDialog.getByText("Past decision · No longer current")).toBeVisible();
+  await expect(pharmReplayDialog.getByText("AI was not run again")).toBeVisible();
+  await expect(pharmReplayDialog.getByText("Records used at the time")).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(pharmReplayDialog).toHaveCount(0);
   await expect(pharmReplayBtn).toBeFocused();
@@ -221,9 +226,9 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
     .getByRole("button", { name: "Clinical" })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Earlier report withdrawn from shared care" })
+    page.getByRole("heading", { name: "Pharmacy can no longer use the earlier report" })
   ).toBeVisible();
-  await page.getByRole("button", { name: "Prepare revised handoff" }).click();
+  await page.getByRole("button", { name: "Prepare updated handoff" }).click();
   await expect(page.getByText("Revised handoff saved and verified")).toBeVisible();
   await expect(whatChangedRegion.getByText("Updated after verification").first()).toBeVisible();
   await assertNoHorizontalOverflow(page, "1440 complete");
@@ -234,16 +239,16 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
   });
 
   // Open Historical Replay from What changed? table for the outdated Clinical handoff
-  const inspectButtons = whatChangedRegion.getByRole("button", { name: "Inspect historical" });
+  const inspectButtons = whatChangedRegion.getByRole("button", { name: "View past decision" });
   await expect(inspectButtons).toHaveCount(2);
   const handoffReplayTrigger = inspectButtons.nth(1);
   await handoffReplayTrigger.click();
   const replayDialog = page.getByRole("dialog");
-  await expect(replayDialog.getByText("Historical — Not current")).toBeVisible();
-  await expect(replayDialog.getByText("No live AI rerun")).toBeVisible();
-  await expect(replayDialog.getByText("Why this decision is now outdated")).toBeVisible();
-  await expect(replayDialog.getByText("Medical record versions used")).toBeVisible();
-  await expect(replayDialog.getByText("Stored hashes verified")).toBeVisible();
+  await expect(replayDialog.getByText("Past decision · No longer current")).toBeVisible();
+  await expect(replayDialog.getByText("AI was not run again")).toBeVisible();
+  await expect(replayDialog.getByText("Why this decision is out of date")).toBeVisible();
+  await expect(replayDialog.getByText("Records used at the time")).toBeVisible();
+  await expect(replayDialog.getByText("Saved record checked for changes")).toBeVisible();
   await page.screenshot({
     path: path.join(SHOTS_DIR, "p2-05-historical-replay-drawer-1440.png"),
   });
@@ -256,20 +261,20 @@ test("Phase 2 correction workflow: addendum, withdrawal review, update pending, 
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Billing" })
     .click();
-  await expect(page.getByText("Current · Independent")).toBeVisible();
-  await expect(page.getByText("Same record verified")).toBeVisible();
-  await page.getByText("Independent claim record details").click();
+  await expect(page.getByText("Up to date")).toBeVisible();
+  await expect(page.getByText(/Same result \(\d+ checks\)/)).toBeVisible();
+  await page.getByText("Claim details and checks").click();
   const billingRecordAfter = await page
     .locator("dt, div")
     .filter({ hasText: /^Record ID:/ })
     .first()
     .innerText();
   expect(billingRecordAfter).toBe(billingRecordBefore);
-  await expect(page.getByText("Clinical dependencies: 0")).toBeVisible();
+  await expect(page.getByText("Medical records used: 0")).toBeVisible();
   // Verify Billing can replay its own claim decision cleanly
-  await page.getByRole("button", { name: "Inspect claim record" }).click();
+  await page.getByRole("button", { name: "View claim details" }).click();
   const billingReplayDialog = page.getByRole("dialog");
-  await expect(billingReplayDialog.getByText("Stored hashes verified")).toBeVisible();
+  await expect(billingReplayDialog.getByText("Saved record checked for changes")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(billingReplayDialog).toHaveCount(0);
   const billingHtml = await page.content();
@@ -334,7 +339,7 @@ test("Phase 2 repair browser regressions: empty What changed?, out-of-order repl
   await expect(page.getByRole("heading", { name: "Shared with Pharmacy", exact: true })).toBeVisible({
     timeout: 15_000,
   });
-  await page.getByRole("button", { name: "Load signed addendum" }).click();
+  await page.getByRole("button", { name: "Load signed correction" }).click();
   const whatChangedRegion = page.getByRole("region", { name: "What changed after correction" });
   await expect(whatChangedRegion).toBeVisible();
   await expect(whatChangedRegion.getByText("No prior alert").first()).toBeVisible();
@@ -404,16 +409,16 @@ test("Phase 2 repair browser regressions: empty What changed?, out-of-order repl
     .getByRole("navigation", { name: "View demo as" })
     .getByRole("button", { name: "Clinical" })
     .click();
-  await page.getByRole("button", { name: "Save clinical handoff" }).click();
+  await page.getByRole("button", { name: "Save handoff note" }).click();
   await expect(page.getByText("Handoff saved and verified")).toBeVisible();
   await page.getByRole("button", { name: "Review correction" }).click();
-  await page.getByRole("button", { name: "Approve withdrawal" }).click();
+  await page.getByRole("button", { name: "Approve removal" }).click();
   expect(runWorker()).toBe(0);
   await expect(
-    page.getByRole("heading", { name: "Earlier report withdrawn from shared care" })
+    page.getByRole("heading", { name: "Pharmacy can no longer use the earlier report" })
   ).toBeVisible({ timeout: 15_000 });
 
-  const inspectBtns = whatChangedRegion.getByRole("button", { name: "Inspect historical" });
+  const inspectBtns = whatChangedRegion.getByRole("button", { name: "View past decision" });
   await expect(inspectBtns).toHaveCount(2);
 
   let releaseFirstReplay!: () => void;

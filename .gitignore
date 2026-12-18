@@ -3,22 +3,41 @@
 .env.*
 !.env.example
 
-# Rust build artifacts
+# Rust build artifacts & distribution bundles
 target/
+dist/
 
 # Next.js / Node
 web/node_modules/
 web/.next/
+web/.next-*/
 web/out/
 web/playwright-report/
 web/test-results/
+web/tsconfig.tsbuildinfo
 
-# Local runtime state and logs
+# Python caches
+__pycache__/
+*.pyc
+
+# Local runtime state, logs & OS metadata
 .local-state/
 *.log
+.DS_Store
 
-# Local-only prompts, phase notes, and planning docs (kept locally, excluded from GitHub)
+# Internal agent tooling, prompts, handoffs & intermediate phase logs (kept locally, excluded from GitHub)
+.agent/
+.agents/
+.claude/
+.codex/
+.cursor/
+.gemini/
+.kiro/
+.impeccable/
 /*.md
-!/AGENTS.md
 !/README.md
+!/ChartLock-design-review.md
 !/DESIGN.md
+docs/*
+!docs/phase-6-eval/
+!docs/phase-6-eval/**

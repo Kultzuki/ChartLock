@@ -48,6 +48,82 @@ impl LiveMekoAdapter {
         })
     }
 
+    /// Bind one server credential to the configured synthetic patient packs.
+    /// Never create packs, edit policy, or fall back to the account default.
+    pub async fn connected(cfg: &chartlock_core::AppConfig) -> Result<Self, MekoError> {
+        use chartlock_core::RuntimeMode;
+        let local = cfg.mode == RuntimeMode::Integration
+            && [
+                cfg.meko_api_url.as_str(),
+                cfg.meko_mcp_url.as_str(),
+                cfg.nebius_api_url.as_str(),
+            ]
+            .iter()
+            .all(|url| {
+                url.starts_with("http://127.0.0.1:")
+                    && reqwest::Url::parse(url).is_ok_and(|u| u.host_str() == Some("127.0.0.1"))
+            });
+        let cloud = cfg.mode != RuntimeMode::Fixture
+            && cfg.meko_api_url.trim_end_matches('/') == "https://api.mekodata.ai/api/v1"
+            && cfg.meko_mcp_url == "https://mcp.mekodata.ai/mcp"
+            && cfg.nebius_api_url.trim_end_matches('/') == "https://api.tokenfactory.nebius.com/v1";
+        if !(cloud || local) {
+            return Err(MekoError::Protocol(
+                "untrusted connected provider endpoints".into(),
+            ));
+        }
+        let client = Self::new(
+            cfg.meko_api_key
+                .clone()
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| MekoError::Protocol("MEKO_API_KEY required".into()))?,
+            cfg.meko_api_url.clone(),
+            cfg.meko_mcp_url.clone(),
+            cfg.meko_call_budget,
+        )?;
+        let mut problems = Vec::new();
+        for (patient, packs) in [("p101", &cfg.p101_packs), ("p102", &cfg.p102_packs)] {
+            if patient == "p102" && packs.is_empty() {
+                continue;
+            }
+            for domain in ["clinical", "pharmacy", "billing", "shared_care"] {
+                let id = packs.get(domain).ok_or_else(unknown)?;
+                uuid::Uuid::parse_str(id).map_err(|_| unknown())?;
+                client.consume_budget()?;
+                let response = client
+                    .http
+                    .get(format!("{}/datapacks/{id}", client.api_url))
+                    .send()
+                    .await
+                    .map_err(|_| MekoError::Unavailable("Meko pack verification failed".into()))?;
+                let name = format!("{patient}-{}", domain.replace('_', "-"));
+                if !response.status().is_success() {
+                    problems.push(format!(
+                        "cannot access {name} (HTTP {})",
+                        response.status().as_u16()
+                    ));
+                    continue;
+                }
+                let body: Value = response.json().await.map_err(|_| unknown())?;
+                let pack = body.get("data").unwrap_or(&body);
+                if pack.get("datapack_id").is_some_and(|v| v != id) || pack["datapack_name"] != name
+                {
+                    problems.push(format!("wrong or missing pack identity for {name}"));
+                }
+                if pack["grant"] != "owner" {
+                    problems.push(format!("owner access unverified for {name}"));
+                }
+                if domain == "shared_care" && pack["conversation_search_opt_out"] != true {
+                    problems.push(format!("conversation search opt-out unverified for {name}"));
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(MekoError::Protocol(problems.join(", ")));
+        }
+        Ok(client)
+    }
+
     fn consume_budget(&self) -> Result<(), MekoError> {
         let prev = self.calls.fetch_add(1, Ordering::SeqCst);
         chartlock_core::record_scoped_meko_call();
@@ -166,12 +242,25 @@ fn parse_memory(item: &Value, pack: &str) -> Result<MemoryItem, MekoError> {
     if datapack_id != pack {
         return Err(unknown());
     }
+    let text = item
+        .get("memory")
+        .or_else(|| item.get("text"))
+        .or_else(|| item.get("data"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(unknown)?;
+    let promoted = item["promoted"].as_bool() == Some(true)
+        || item
+            .get("promoted_to_kb_at")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
     Ok(MemoryItem {
         memory_id: field("id", "memory_id")?,
-        text: field("memory", "text")?,
+        text,
         metadata,
         datapack_id: datapack_id.into(),
-        promoted: item["promoted"].as_bool() == Some(true),
+        promoted,
     })
 }
 fn parse_promotion(raw: Value) -> Result<PromoteResult, MekoError> {
@@ -213,12 +302,17 @@ fn page_items(
     size: usize,
 ) -> Result<(Vec<MemoryItem>, bool), MekoError> {
     let data = res.get("data").unwrap_or(res);
-    let items = data
-        .get("memories")
+    let raw_items = data
+        .get("promoted_memories")
+        .or_else(|| data.get("memories"))
         .or_else(|| data.get("results"))
-        .unwrap_or(data)
-        .as_array()
-        .ok_or_else(unknown)?;
+        .unwrap_or(data);
+    let empty_vec = Vec::new();
+    let items = if raw_items.is_null() {
+        &empty_vec
+    } else {
+        raw_items.as_array().ok_or_else(unknown)?
+    };
     let more = data
         .get("has_more")
         .or_else(|| res.get("has_more"))
@@ -441,11 +535,17 @@ impl MekoAdapter for LiveMekoAdapter {
                 }),
             )
             .await?;
-        let mems = res
+        let raw_mems = res
             .get("memories")
+            .or_else(|| res.get("promoted_memories"))
             .or_else(|| res.pointer("/memory/results"))
-            .and_then(|v| v.as_array())
-            .ok_or_else(unknown)?
+            .or_else(|| res.pointer("/data/memories"));
+        let empty_mems = Vec::new();
+        let mem_slice = match raw_mems {
+            None | Some(Value::Null) => &empty_mems,
+            Some(v) => v.as_array().ok_or_else(unknown)?,
+        };
+        let mems = mem_slice
             .iter()
             .map(|m| parse_memory(m, datapack_id))
             .collect::<Result<Vec<_>, _>>()?;

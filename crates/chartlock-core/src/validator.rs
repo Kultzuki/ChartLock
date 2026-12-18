@@ -81,8 +81,36 @@ pub fn detect_nka_baseline(text: &str) -> bool {
         || lower.contains("nkda")
 }
 
-pub fn detect_family_history_attribution(text: &str) -> bool {
-    let lower = text.to_lowercase();
+fn split_clinical_clauses(text: &str) -> Vec<String> {
+    let mut clauses = Vec::new();
+    for raw in text.split([';', '.']) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Split contrastive mixed statements ("no reaction to sulfa, but reports rash after penicillin")
+        let lower = trimmed.to_lowercase();
+        let mut start = 0usize;
+        for marker in [", but ", ", however ", ", although ", ", whereas "] {
+            if let Some(pos) = lower[start..].find(marker) {
+                let split_at = start + pos;
+                let left = trimmed[start..split_at].trim();
+                if !left.is_empty() {
+                    clauses.push(left.to_string());
+                }
+                start = split_at + marker.len();
+            }
+        }
+        let tail = trimmed[start..].trim();
+        if !tail.is_empty() {
+            clauses.push(tail.to_string());
+        }
+    }
+    clauses
+}
+
+fn clause_has_family_attribution(clause: &str) -> bool {
+    let lower = clause.to_lowercase();
     lower.contains("family history")
         || lower.contains("patient's mother")
         || lower.contains("mother had")
@@ -93,50 +121,110 @@ pub fn detect_family_history_attribution(text: &str) -> bool {
         || lower.contains("patient's father")
         || lower.contains("father had")
         || lower.contains("father reports")
+        || lower.contains("father experienced")
         || lower.contains("paternal")
         || lower.contains("sibling had")
         || lower.contains("sibling reports")
+        || lower.contains("sister had")
+        || lower.contains("brother had")
         || lower.contains("family member")
         || lower.contains("not a personal reaction")
 }
 
-pub fn detect_explicit_denial(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    !detect_family_history_attribution(text)
-        && (lower.contains("explicitly denies")
-            || lower.contains("clearly denies")
-            || lower.contains("firmly denies")
-            || lower.contains("patient denies")
-            || lower.contains("denies prior")
-            || lower.contains("denies any")
-            || lower.contains("denies ")
-            || lower.contains("never had a reaction")
-            || lower.contains("no prior reaction")
-            || lower.contains("no personal history"))
+fn clause_has_scoped_negation(clause: &str) -> bool {
+    let lower = clause.to_lowercase();
+    lower.contains("explicitly denies")
+        || lower.contains("clearly denies")
+        || lower.contains("firmly denies")
+        || lower.contains("patient denies")
+        || lower.contains("denies prior")
+        || lower.contains("denies any")
+        || lower.contains("denies ")
+        || lower.contains("never had a reaction")
+        || lower.contains("never had any reaction")
+        || lower.contains("no prior reaction")
+        || lower.contains("no personal history")
+        || lower.contains("no reaction to")
+        || lower.contains("no reactions to")
+        || lower.contains("reports no reaction")
+        || lower.contains("states no reaction")
+        || lower.contains("had no reaction")
+        || lower.contains("experienced no reaction")
+        || lower.contains("without reaction")
+        || lower.contains("without any reaction")
+        || lower.contains("without adverse reaction")
+        || lower.contains("no adverse reaction")
+        || lower.contains("no rash")
+        || lower.contains("no hives")
+        || lower.contains("no urticaria")
+        || lower.contains("no swelling")
+        || lower.contains("no anaphylaxis")
+        || lower.contains("no allergy")
+        || lower.contains("no hypersensitivity")
+        || lower.contains("tolerated ")
+        || lower.contains("tolerates ")
+        || lower.contains("negative for ")
+        || lower.contains("ruled out")
 }
 
-pub fn detect_reported_patient_reaction(text: &str) -> bool {
-    if detect_family_history_attribution(text) || detect_explicit_denial(text) {
+fn clause_has_reported_patient_reaction(clause: &str) -> bool {
+    if clause_has_family_attribution(clause) || clause_has_scoped_negation(clause) {
         return false;
     }
-    let lower = text.to_lowercase();
+    let lower = clause.to_lowercase();
     let has_substance = lower.contains("penicillin")
         || lower.contains("amoxicillin")
+        || lower.contains("ampicillin")
+        || lower.contains("piperacillin")
+        || lower.contains("beta-lactam")
         || lower.contains("sulfa")
-        || lower.contains("cephalosporin");
+        || lower.contains("cephalosporin")
+        || lower.contains("cephalexin");
     let has_reaction = lower.contains("rash")
         || lower.contains("hives")
         || lower.contains("urticaria")
         || lower.contains("swelling")
+        || lower.contains("angioedema")
         || lower.contains("anaphylaxis")
-        || lower.contains("reaction");
+        || lower.contains("reaction")
+        || lower.contains("hypersensitivity");
     let has_patient_report = lower.contains("patient reports")
         || lower.contains("patient states")
         || lower.contains("patient recounts")
-        || lower.contains("developed a")
-        || lower.contains("developing a")
-        || lower.contains("reported ");
+        || lower.contains("reports ")
+        || lower.contains("developed ")
+        || lower.contains("developing ")
+        || lower.contains("appeared ")
+        || lower.contains("occurred ")
+        || lower.contains("reported ")
+        || lower.contains("experienced ");
     has_substance && has_reaction && has_patient_report
+}
+
+pub fn detect_family_history_attribution(text: &str) -> bool {
+    let clauses = split_clinical_clauses(text);
+    let any_family = clauses.iter().any(|c| clause_has_family_attribution(c));
+    let any_patient_reaction = clauses
+        .iter()
+        .any(|c| clause_has_reported_patient_reaction(c));
+    any_family && !any_patient_reaction
+}
+
+pub fn detect_explicit_denial(text: &str) -> bool {
+    let clauses = split_clinical_clauses(text);
+    let any_family = clauses.iter().any(|c| clause_has_family_attribution(c));
+    let any_patient_reaction = clauses
+        .iter()
+        .any(|c| clause_has_reported_patient_reaction(c));
+    let any_negation = clauses.iter().any(|c| clause_has_scoped_negation(c));
+    !any_family && !any_patient_reaction && any_negation
+}
+
+pub fn detect_reported_patient_reaction(text: &str) -> bool {
+    let clauses = split_clinical_clauses(text);
+    clauses
+        .iter()
+        .any(|c| clause_has_reported_patient_reaction(c))
 }
 
 fn is_family_subject_label(subject: &str) -> bool {

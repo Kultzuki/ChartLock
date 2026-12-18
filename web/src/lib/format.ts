@@ -39,7 +39,7 @@ export function formatReadableTime(iso: string): string {
 export function formatVisitKind(doc: ClinicalDocument): string {
   const lower = `${doc.title} ${doc.doc_type}`.toLowerCase();
   if (lower.includes("addendum") || lower.includes("correction")) {
-    return "Signed addendum";
+    return "Signed correction";
   }
   if (lower.includes("primary care") || lower.includes("pcp") || lower.includes("outpatient")) {
     return "Clinic visit";
@@ -72,7 +72,7 @@ export function formatClaimStatus(status: string): string {
 
 export function formatAdminField(field: string): string {
   const known: Record<string, string> = {
-    PRIOR_AUTH_REFERENCE_NUMBER: "Prior authorization reference number",
+    PRIOR_AUTH_REFERENCE_NUMBER: "Insurer’s prior approval number",
   };
   if (known[field]) return known[field];
   const normalized = field.replaceAll("_", " ").toLowerCase();
@@ -80,9 +80,9 @@ export function formatAdminField(field: string): string {
 }
 
 export function formatRoleLabel(role: Role): string {
-  if (role === "clinical") return "Clinical";
+  if (role === "clinical") return "Doctor";
   if (role === "pharmacy") return "Pharmacy";
-  if (role === "demo_coordinator") return "Privileged Demo";
+  if (role === "demo_coordinator") return "Demo comparison";
   return "Billing";
 }
 
@@ -108,11 +108,11 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
     billing_1: { short: "Kavita Rao", withRole: "Kavita Rao (Billing staff)" },
     demo_comparator: {
       short: "Demo Coordinator",
-      withRole: "Privileged Local Comparison Coordinator",
+      withRole: "Demo reviewer",
     },
     chartlock_publisher: {
       short: "Sharing worker",
-      withRole: "ChartLock background sharing worker",
+      withRole: "ChartLock delivery service",
     },
   };
   const actor = actorMap[ev.actor_principal_id] ?? {
@@ -121,30 +121,42 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
   };
 
   const actionMeta: Record<string, { title: string; explanation: string }> = {
+    assistant_request: {
+      title: "Checked access for a question",
+      explanation: ev.result === "denied" ? "This question was blocked before any records were opened." : "The question fits the records this team can use.",
+    },
+    assistant_freshness: {
+      title: "Checked for changes to the record",
+      explanation: "ChartLock checks whether a draft still matches its sources.",
+    },
+    assistant_compose: {
+      title: ev.result === "allowed" ? "Prepared a private draft" : "Withheld a draft",
+      explanation: ev.result === "allowed" ? "Only the person who asked can see this answer." : "ChartLock could not verify an answer. No draft was shown.",
+    },
     load_clinical_workspace: {
       title: `Opened clinical chart (${ev.patient_id})`,
       explanation:
-        "The system confirmed this doctor is actively assigned to this patient before showing visit notes.",
+        "ChartLock checked that the doctor is on this patient’s care team before showing the notes.",
     },
     load_pharmacy_workspace: {
       title: `Opened Pharmacy view (${ev.patient_id})`,
       explanation:
-        "The system opened Pharmacy’s workspace showing only the proposed medicine and any doctor-approved warnings.",
+        "Pharmacy opened the proposed medicine and any warnings the doctor shared.",
     },
     run_clinical_extraction: {
       title: "Started comparing the two visit notes",
       explanation:
-        "The doctor asked ChartLock to compare this patient’s dated clinic and emergency visit notes.",
+        "The doctor asked ChartLock to compare the two visit notes.",
     },
     extract_discrepancy: {
       title:
         ev.result === "no_patient_assertion"
-          ? "Confirmed family history only — no personal reaction"
+          ? "The report concerns a family member"
           : "Found a reaction difference between visits",
       explanation:
         ev.result === "no_patient_assertion"
-          ? "The emergency note records only a family member’s reaction, so ChartLock did not create a patient allergy draft."
-          : "ChartLock compared the dated visit notes and validated the exact verbatim wording for clinician review.",
+          ? "Only a family member had the reported reaction. ChartLock did not create a warning for the patient."
+          : "ChartLock found the relevant lines in both notes for the doctor to check.",
     },
     submit_disclosure_decision: {
       title: "Recorded the doctor’s sharing decision",
@@ -154,7 +166,7 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
     disclosure_approved: {
       title: "Approved sharing a short warning with Pharmacy",
       explanation:
-        "The doctor approved sending only the minimal reaction summary to Pharmacy. The full visit notes stay private.",
+        "The doctor chose to share a short summary. The full notes stay private.",
     },
     disclosure_rejected: {
       title: "Chose not to share with Pharmacy",
@@ -164,82 +176,82 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
     publication_attempt: {
       title: "Checked delivery of the shared warning",
       explanation:
-        "The background sharing worker checked whether the approved summary safely reached Pharmacy’s shared record.",
+        "ChartLock checked whether Pharmacy received the approved summary.",
     },
     publish_and_verify_shared_fact: {
       title: "Confirmed Pharmacy can see the shared warning",
       explanation:
-        "The approved minimal summary is verified and ready for Pharmacy to check—without exposing private notes.",
+        "Pharmacy can now check the summary. The full notes remain private.",
     },
     prepare_clinical_handoff: {
       title: "Saved a clinical handoff note",
       explanation:
-        "Saved a verified summary note in this patient’s clinical record referencing the Pharmacy alert.",
+        "The doctor saved a note for the next care team that links to Pharmacy’s alert.",
     },
     prepare_revised_clinical_handoff: {
       title: "Saved a revised clinical handoff note",
       explanation:
-        "Saved an updated clinical handoff after the withdrawal was verified and Pharmacy re-checked the order.",
+        "The doctor saved a new note after Pharmacy checked the corrected record.",
     },
     load_signed_addendum: {
-      title: "Loaded a signed clinical addendum",
+      title: "Added a signed correction",
       explanation:
-        "Added a dated, signed addendum clarifying that the earlier reaction report belonged to a family member (kept clinical-only).",
+        "The correction says a family member had the reaction. Only the clinical team can see those details.",
     },
     propose_correction_withdrawal: {
-      title: "Prepared a withdrawal update for review",
+      title: "Prepared a correction for review",
       explanation:
-        "Prepared a minimal withdrawal notice for the doctor to review before updating Pharmacy.",
+        "The doctor can now review the request to remove the earlier report.",
     },
     correction_withdrawal_approved: {
       title: "Approved withdrawing the earlier report",
       explanation:
-        "Blocked the earlier report immediately, marked dependent work outdated, and queued the withdrawal for Pharmacy.",
+        "ChartLock blocked the earlier report and marked decisions that used it as out of date. The correction is waiting to be sent.",
     },
     correction_withdrawal_rejected: {
-      title: "Declined the withdrawal draft",
+      title: "Kept the earlier report",
       explanation:
-        "Kept the existing shared report and current decisions active with no shared-care changes.",
+        "The original report and the decisions based on it are still in place.",
     },
     stale_draft_cancelled: {
-      title: "Cancelled an outdated in-flight draft",
+      title: "Stopped an outdated check",
       explanation:
-        "Stopped an older check from saving because the underlying record changed before completion.",
+        "The record changed before the check finished. The old result was discarded.",
     },
     replay_historical_decision: {
-      title: "Inspected a historical decision record",
+      title: "Reviewed a past decision",
       explanation:
-        "Opened a verified past decision from recorded evidence without rerunning AI.",
+        "ChartLock checked the saved decision without asking AI to run again.",
     },
     download_clinical_artifact: {
       title:
         ev.result === "denied"
-          ? "Blocked clinical handoff artifact download"
-          : "Downloaded SHA-256 verified clinical handoff artifact",
+          ? "Blocked a handoff download"
+          : "Downloaded a verified handoff file",
       explanation:
         ev.result === "denied"
           ? "ChartLock blocked an unauthorized request for a clinical artifact before touching clinical storage."
-          : "Verified the artifact SHA-256 digest and delivered the handoff file to the assigned clinician.",
+          : "ChartLock checked the file for changes before sending it to the assigned doctor.",
     },
     delegated_clinical_record_request: {
       title:
         ev.result === "denied"
-          ? "Blocked delegated clinical record request"
-          : "Allowed delegated clinical record check",
+          ? "Blocked a request to open a patient record"
+          : "Allowed a request to open a patient record",
       explanation:
         ev.result === "denied"
-          ? "Delegation preserved the original caller’s restricted role and blocked access before clinical retrieval."
-          : "Delegation verified the original caller’s active clinical assignment.",
+          ? "The person who asked could not see this record. ChartLock blocked the request before opening it."
+          : "ChartLock checked that the person who requested the record is on the patient’s care team.",
     },
     read_decision_timeline: {
-      title: "Opened the decision timeline",
+      title: "Opened Decisions",
       explanation:
-        "Loaded the role-scoped chronological timeline of decisions, rules, and verified boundaries.",
+        "ChartLock showed only the decisions and checks this role can see.",
     },
     privileged_access_comparison: {
-      title: "Ran privileged local role comparison",
+      title: "Compared what each team can see",
       explanation:
-        "Evaluated three independently authenticated demo sessions side by side in read-only local mode.",
+        "ChartLock checked access separately for each team without changing the records.",
     },
     pharmacy_reconcile: {
       title: "Checked shared warnings for the proposed medicine",
@@ -247,11 +259,11 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
         "The pharmacist started a fresh check to see if the doctor shared any reaction warnings for the proposed medication.",
     },
     reconcile_order: {
-      title: "Completed Pharmacy medication safety check",
+      title: "Completed the medicine check",
       explanation:
         ev.result === "review_required"
           ? "The proposed medicine matched the doctor’s shared penicillin-rash warning, so human review is required."
-          : "No approved reaction warnings were found, so the history remains unresolved rather than marked safe.",
+          : "No shared warning was found. The patient’s reaction history is still unclear.",
     },
     request_clinical_source: {
       title: "Blocked Pharmacy from opening private visit notes",
@@ -266,7 +278,7 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
     read_claim_status: {
       title: `Checked insurance claim status (${ev.patient_id})`,
       explanation:
-        "Billing viewed only the administrative insurance status and missing paperwork—no medical notes were accessed.",
+        "Billing checked the insurance claim and missing paperwork. No medical notes were opened.",
     },
     request_clinical_er_note: {
       title: "Blocked Billing from opening medical notes",
@@ -276,7 +288,7 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
     subscribe_progress: {
       title: "Connected for live sharing updates",
       explanation:
-        "Opened a live status connection so the doctor can see when the shared warning finishes delivering.",
+        "ChartLock will show the doctor when Pharmacy receives the update.",
     },
     deliver: {
       title: "Delivered approved update to Pharmacy",
@@ -356,17 +368,17 @@ export function describeAuditEvent(ev: AuditEventView): PlainActivityEntry {
     },
     handoff_prepared: {
       label: "Saved",
-      explanation: "Verified handoff artifact stored in the clinical pack.",
+      explanation: "The handoff note was saved and checked.",
       tone: "emerald",
     },
     cancelled_stale: {
-      label: "Cancelled (stale)",
+      label: "Stopped because the record changed",
       explanation: "Blocked from saving because newer evidence arrived.",
       tone: "amber",
     },
     no_patient_assertion: {
       label: "Family history only",
-      explanation: "No personal reaction found; nothing queued for sharing.",
+      explanation: "No personal reaction was found. Nothing was sent for sharing.",
       tone: "neutral",
     },
   };

@@ -39,44 +39,35 @@ interface DecisionTimelineViewProps {
   onSwitchRole?: (username: string) => void;
 }
 
-function getInitials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? "")
-    .join("");
-}
-
 function sourceLayerBadge(entry: TimelineEntry) {
   switch (entry.source_layer) {
     case "gateway_denial_before_retrieval":
       return {
-        label: "Gateway · Blocked before retrieval",
+        label: "Blocked before opening the record",
         classes: "bg-[#FDF2F2] text-[#A63232] ring-1 ring-[#F0C4C4]",
         icon: ShieldAlert,
       };
     case "clinical_artifact":
       return {
-        label: "Verified clinical artifact",
+        label: "Checked handoff file",
         classes: "bg-[#EDF7F1] text-[#1F6E4A] ring-1 ring-[#B9DFC8]",
         icon: FileCheck2,
       };
     case "meko_cloud":
       return {
-        label: "Meko Cloud · Verified trace",
+        label: "Verified in Meko’s online log",
         classes: "bg-[#EDF7F1] text-[#1F6E4A] ring-1 ring-[#B9DFC8]",
         icon: ShieldCheck,
       };
     case "meko_fixture":
       return {
-        label: "Meko memory · Local fixture (no cloud trace)",
+        label: "Offline demo · Saved locally",
         classes: "bg-[#FDF8EC] text-[#9A5B13] ring-1 ring-[#ECD49E]",
         icon: CloudOff,
       };
     default:
       return {
-        label: "PostgreSQL · Verified record",
+        label: "Checked against the saved record",
         classes: "bg-[#F1F2EC] text-[#53625A] ring-1 ring-[#E3E5DF]",
         icon: Database,
       };
@@ -128,12 +119,10 @@ export function DecisionTimelineView({
       <div className="mx-auto max-w-[920px] space-y-5 px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
         <section className="surface-card rounded-xl p-6">
           <h1 className="text-[20px] font-bold text-[#28352F]">
-            Decision timelines are strictly role-scoped
+            Choose a team to see its decisions
           </h1>
           <p className="mt-2 max-w-[60ch] text-[14px] leading-relaxed text-[#53625A]">
-            To inspect chronological evidence, rules, approvals, and historical replay, select one
-            of the authenticated clinical, pharmacy, or billing roles so ChartLock enforces that
-            role’s exact evidence permissions.
+            Each team can see only its own decision history. Choose a team below to review a past decision and the information used at the time.
           </p>
           {onSwitchRole && (
             <div className="mt-4 flex flex-wrap gap-2">
@@ -174,7 +163,7 @@ export function DecisionTimelineView({
       setDownloadedArtifact(res);
     } catch (err) {
       setArtifactError(
-        err instanceof Error ? err.message : "Unable to verify clinical artifact download."
+        err instanceof Error ? err.message : "We couldn’t verify this file. Close it and try opening it again."
       );
     } finally {
       setDownloadingId(null);
@@ -213,49 +202,31 @@ export function DecisionTimelineView({
     timeline.snapshots.find((s) => s.stage_key === selectedStage) ?? timeline.snapshots[0] ?? null;
 
   return (
-    <div className="mx-auto max-w-[1000px] space-y-6 px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
+    <div className="mx-auto max-w-[1220px] space-y-6 px-4 py-6 sm:px-6 sm:py-7 lg:px-8">
       {/* Patient & Role Identity Header */}
       <section
-        aria-label="Decision timeline overview"
-        className="flex flex-col gap-4 border-b border-[#E3E5DF] pb-5 sm:flex-row sm:items-center sm:justify-between"
+        aria-label="Decision history"
+        className="flex flex-col gap-3 border-b border-[#E3E5DF] pb-5 sm:flex-row sm:items-center sm:justify-between"
       >
-        <div className="flex items-center gap-3.5">
-          <div
-            aria-hidden="true"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[#CDDDCF] bg-[#E8EFE8] text-[14px] font-semibold text-[#34594D]"
-          >
-            {getInitials(timeline.patient.full_name)}
-          </div>
-          <div className="min-w-0">
-            <h1 className="text-[24px] font-bold leading-tight tracking-[-0.025em] text-[#28352F] sm:text-[26px]">
-              Decision timeline · {timeline.patient.full_name}
-            </h1>
-            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#53625A]">
-              <span>
-                Patient{" "}
-                <span className="tabular-nums font-medium text-[#28352F]">
-                  {timeline.patient.patient_id}
-                </span>
-              </span>
-              <span aria-hidden="true" className="text-[#CBD0C6]">
-                ·
-              </span>
-              <span>{formatRoleLabel(timeline.viewer_role)} view</span>
-              <span aria-hidden="true" className="text-[#CBD0C6]">
-                ·
-              </span>
-              <span>Born {formatReadableDate(timeline.patient.dob)}</span>
-              <span aria-hidden="true" className="text-[#CBD0C6]">
-                ·
-              </span>
-              <span className="text-[#6E7D75]">Demo · Fictional patient</span>
-            </p>
-          </div>
+        <div className="min-w-0">
+          <p className="text-[12px] font-medium text-[#6E7D75]">
+            Decisions <span className="mx-1 text-[#CBD0C6]">/</span> {timeline.patient.full_name} ({timeline.patient.patient_id})
+          </p>
+          <h1 className="mt-1 text-[24px] font-bold leading-tight tracking-[-0.025em] text-[#1E2924] sm:text-[26px]">
+            Decisions &amp; Chart Assessment
+          </h1>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px] text-[#53625A]">
+            <span>{formatRoleLabel(timeline.viewer_role)} view</span>
+            <span aria-hidden="true" className="text-[#CBD0C6]">·</span>
+            <span>Born {formatReadableDate(timeline.patient.dob)}</span>
+            <span aria-hidden="true" className="text-[#CBD0C6]">·</span>
+            <span className="text-[#6E7D75]">Demo · Fictional patient</span>
+          </p>
         </div>
 
-        <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full bg-[#E8EFE8] px-3 py-1 text-[12px] font-semibold text-[#34594D] ring-1 ring-[#CDDDCF] sm:self-center">
+        <span className="inline-flex shrink-0 items-center gap-1.5 self-start rounded-full bg-[#E8EFE8] px-3 py-1 text-[12px] font-semibold text-[#14533C] ring-1 ring-[#CDDDCF] sm:self-center">
           <History className="h-3.5 w-3.5" strokeWidth={1.85} />
-          Recorded history · No live AI rerun
+          Saved history · AI was not run again
         </span>
       </section>
 
@@ -265,9 +236,13 @@ export function DecisionTimelineView({
         <p>{timeline.provider_trace_status}</p>
       </div>
 
+      {/* 2-Column Executive Layout: Mobile shows Timeline first; Desktop puts Timeline left + What Changed right */}
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_370px]">
+        <div className="order-2 min-w-0 space-y-6 xl:sticky xl:top-20">
+
       {/* Stage Snapshots: Before sharing | After sharing | After correction */}
       <section aria-label="Decision snapshots" className="surface-card overflow-hidden rounded-xl">
-        <div className="flex flex-col gap-3 border-b border-[#E3E5DF] bg-[#F7F7F2] px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-b border-[#E3E5DF] bg-[#F7F7F2] px-5 py-4">
           <div className="flex items-center gap-2.5">
             <span
               aria-hidden="true"
@@ -277,11 +252,10 @@ export function DecisionTimelineView({
             </span>
             <div>
               <h2 className="text-[16px] font-semibold text-[#28352F]">
-                Compare decision snapshots
+                What changed over time?
               </h2>
               <p className="text-[12px] text-[#6E7D75]">
-                Inspect recorded state before sharing, after sharing, and after correction without
-                re-running AI.
+                Choose a stage to see what the team knew before sharing, after sharing or after a correction.
               </p>
             </div>
           </div>
@@ -290,7 +264,7 @@ export function DecisionTimelineView({
             <div
               role="tablist"
               aria-label="Timeline snapshots"
-              className="grid shrink-0 grid-cols-3 rounded-[10px] border border-[#E3E5DF] bg-[#EFEFE9] p-0.5 sm:inline-flex"
+              className="grid w-full grid-cols-3 rounded-[10px] border border-[#E3E5DF] bg-[#EFEFE9] p-0.5"
             >
               {timeline.snapshots.map((snap) => {
                 const active = snap.stage_key === activeSnapshot?.stage_key;
@@ -329,13 +303,13 @@ export function DecisionTimelineView({
               >
                 {activeSnapshot.recorded
                   ? activeSnapshot.is_historical
-                    ? "Historical snapshot"
-                    : "Recorded current stage"
-                  : "Illustrative stage · Not recorded yet"}
+                    ? "Earlier stage"
+                    : "Current stage"
+                  : "Example · This step hasn’t happened yet"}
               </span>
               {activeSnapshot.fact_version !== null && (
                 <span className="rounded-full bg-[#E8EFE8] px-2.5 py-0.5 font-mono-data text-[11px] font-semibold text-[#34594D]">
-                  Shared fact v{activeSnapshot.fact_version}
+                  Shared update v{activeSnapshot.fact_version}
                 </span>
               )}
             </div>
@@ -389,14 +363,14 @@ export function DecisionTimelineView({
                     {activeSnapshot.decision_ids.length > 1
                       ? idx === 0
                         ? activeSnapshot.is_historical
-                          ? "Inspect Pharmacy decision (Historical)"
-                          : "Inspect Pharmacy decision (Current)"
+                          ? "View earlier Pharmacy decision"
+                          : "View current Pharmacy decision"
                         : activeSnapshot.is_historical
-                          ? "Inspect Clinical handoff (Historical)"
-                          : "Inspect Clinical handoff (Current)"
+                          ? "View earlier handoff"
+                          : "View current handoff"
                       : activeSnapshot.is_historical
-                        ? "Inspect recorded decision (Historical)"
-                        : "Inspect recorded decision"}
+                        ? "View past decision"
+                        : "View decision"}
                   </button>
                 ))}
               </div>
@@ -411,7 +385,7 @@ export function DecisionTimelineView({
           aria-label="Unaffected control"
           className="rounded-xl border border-[#B9DFC8] bg-[#EDF7F1]/70 p-5"
         >
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3">
             <div className="flex items-start gap-3">
               <span
                 aria-hidden="true"
@@ -422,7 +396,7 @@ export function DecisionTimelineView({
               <div className="max-w-[64ch]">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-[15px] font-semibold text-[#28352F]">
-                    Unaffected control · {timeline.unaffected_control.label}
+                    What stayed the same · {timeline.unaffected_control.label}
                   </h2>
                   <span className="inline-flex items-center rounded-full bg-white px-2.5 py-0.5 text-[11px] font-semibold text-[#1F6E4A] ring-1 ring-[#B9DFC8]">
                     {timeline.unaffected_control.status_badge}
@@ -432,7 +406,7 @@ export function DecisionTimelineView({
                   {timeline.unaffected_control.explanation}
                 </p>
                 <p className="mt-1 font-mono-data text-[11px] text-[#46564E]">
-                  {timeline.unaffected_control.identifier} · Dependencies on corrected fact:{" "}
+                  {timeline.unaffected_control.identifier} · Links to the corrected report:{" "}
                   {timeline.unaffected_control.dependency_count}
                 </p>
               </div>
@@ -450,7 +424,7 @@ export function DecisionTimelineView({
                 className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[#B9DFC8] bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[#1F6E4A] transition-colors hover:border-[#1F6E4A]"
               >
                 <History className="h-3.5 w-3.5" strokeWidth={1.85} />
-                Inspect control record
+                View unchanged record
               </button>
             )}
           </div>
@@ -475,11 +449,11 @@ export function DecisionTimelineView({
             <div className="flex items-center gap-2">
               <FileCheck2 className="h-4 w-4 text-[#1F6E4A]" strokeWidth={1.9} />
               <h3 className="text-[14px] font-semibold text-[#28352F]">
-                Verified clinical artifact · {downloadedArtifact.filename}
+                Verified handoff file · {downloadedArtifact.filename}
               </h3>
             </div>
             <span className="rounded-full bg-[#EDF7F1] px-2.5 py-0.5 font-mono-data text-[11px] font-semibold text-[#1F6E4A] ring-1 ring-[#B9DFC8]">
-              SHA-256 verified: {downloadedArtifact.sha256.slice(0, 14)}…
+              File fingerprint (SHA-256): {downloadedArtifact.sha256.slice(0, 14)}…
             </span>
           </div>
           <pre className="mt-3 max-h-60 overflow-auto rounded-lg border border-[#E3E5DF] bg-[#F7F7F2] p-3 font-mono-data text-[11px] leading-relaxed text-[#28352F]">
@@ -488,14 +462,16 @@ export function DecisionTimelineView({
         </section>
       )}
 
-      {/* Chronological Linked Event Trail */}
+      {/* Chronological Linked Event Trail (First on Mobile, Left Main Column on Desktop) */}
+        </div>
+        <div className="order-1 min-w-0 space-y-6">
       <section aria-label="Chronological decision events" className="space-y-3">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 className="text-[16px] font-semibold text-[#28352F]">
-            Chronological evidence &amp; policy trail ({timeline.events.length})
+            What happened, step by step ({timeline.events.length})
           </h2>
           <p className="text-[12px] text-[#6E7D75]">
-            Ordered from earliest record to latest verification; every action re-checks permissions.
+            The oldest action is first. Open an entry to see why it happened.
           </p>
         </div>
 
@@ -503,10 +479,10 @@ export function DecisionTimelineView({
           <div className="surface-card rounded-xl p-6 text-center">
             <Clock className="mx-auto h-5 w-5 text-[#6E7D75]" strokeWidth={1.8} />
             <p className="mt-2 text-[14px] font-semibold text-[#28352F]">
-              No timeline events recorded for this role yet
+              No decisions to show yet
             </p>
             <p className="mt-1 text-[13px] text-[#6E7D75]">
-              Run an action in the Care workspace to populate verified timeline records.
+              Once your team makes a decision for this patient, it will appear here.
             </p>
           </div>
         ) : (
@@ -579,7 +555,7 @@ export function DecisionTimelineView({
                           className="inline-flex min-h-[34px] items-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3 py-1 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
                         >
                           <History className="h-3.5 w-3.5 text-[#34594D]" strokeWidth={1.8} />
-                          {entry.is_historical ? "Inspect historical" : "Inspect record"}
+                          {entry.is_historical ? "View past decision" : "View details"}
                         </button>
                       )}
 
@@ -595,27 +571,27 @@ export function DecisionTimelineView({
                           ) : (
                             <Download className="h-3.5 w-3.5" strokeWidth={1.85} />
                           )}
-                          Verify &amp; open artifact
+                          Check and open file
                         </button>
                       )}
                     </div>
 
                     <details className="mt-3 rounded-[10px] border border-[#EFEFE9] bg-[#FAFAF7] p-3 text-[12px] text-[#53625A]">
                       <summary className="flex cursor-pointer list-none items-center justify-between font-medium text-[#34594D]">
-                        <span>SQL, rule &amp; trace references</span>
+                        <span>Technical details and references</span>
                         <ChevronDown className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
                       </summary>
                       <dl className="mt-2.5 space-y-1 border-t border-[#EFEFE9] pt-2.5 font-mono-data text-[11px]">
-                        <div>Actor: {entry.actor_label} ({entry.actor_role})</div>
-                        <div>Trace status: {entry.trace_note}</div>
-                        {entry.sql_ref && <div>SQL reference: {entry.sql_ref}</div>}
+                        <div>Who: {entry.actor_label} ({entry.actor_role})</div>
+                        <div>Activity log: {entry.trace_note}</div>
+                        {entry.sql_ref && <div>Database record: {entry.sql_ref}</div>}
                         {entry.rule_ref && <div>Rule / policy: {entry.rule_ref}</div>}
-                        {entry.fact_ref && <div>Shared fact: {entry.fact_ref}</div>}
+                        {entry.fact_ref && <div>Shared update: {entry.fact_ref}</div>}
                         {entry.publication_id && (
-                          <div>Publication ID: {entry.publication_id}</div>
+                          <div>Delivery ID: {entry.publication_id}</div>
                         )}
                         {entry.artifact_sha256 && (
-                          <div className="break-all">Artifact SHA-256: {entry.artifact_sha256}</div>
+                          <div className="break-all">File fingerprint (SHA-256): {entry.artifact_sha256}</div>
                         )}
                       </dl>
                     </details>
@@ -629,6 +605,8 @@ export function DecisionTimelineView({
 
       {/* Phase 4: Role-scoped Evidence Quality & Clinical Reference Checks */}
       <EvidenceQualityPanel data={evidenceChecks ?? null} />
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,0 +1,40 @@
+{
+  "cohort_input_sha256": {
+    "dev": "9e3b6b4cdd8e303d938c89a71c6f1b3d08e37e4540cffc7b4e743eb2965f57b0",
+    "held_out_v2": "adc473fe9847275efed3a18096667168f414a1f56e4f0fe93eccbde6b36df549",
+    "matched_regression_v1": "32b809ca7d0116ac153d79fcb2295c6ed573334890770caaafe37ec7a53f866b"
+  },
+  "cohort_row_counts": {
+    "dev": 22,
+    "held_out_v2": 16,
+    "matched_regression_v1": 22
+  },
+  "connected_execution_status": "preflight_only_requires_separate_authorization",
+  "connected_preflight": {
+    "authorized": false,
+    "demo_search_reserve": 200,
+    "max_calls": 20,
+    "meko_free_search_allowance": 1000,
+    "meko_searches_used_reported": 0,
+    "remaining_usable_searches": 800
+  },
+  "credits_spent": 0,
+  "decoding": {
+    "seed": 20261215,
+    "temperature": 0.0,
+    "top_p": 1.0
+  },
+  "external_api_calls_executed": 0,
+  "generated_at_utc": "2026-12-16T15:04:53.995254+00:00",
+  "is_full_report": true,
+  "label_files_read_by_evaluator": false,
+  "llm_provider": "nebius",
+  "matched_abc_records": 22,
+  "mode": "fixture",
+  "p101_diagnostic_excluded_from_benchmarks": true,
+  "pinned_model_id": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "prompt_version": "prompt-v1.0",
+  "rules_version": "RULE-BETA-LACTAM-V1+RULE-WARFARIN-NSAID-V1+RULE-METFORMIN-EGFR-V1",
+  "run_id": "p6-recheck-20261216",
+  "smoke": false
+}

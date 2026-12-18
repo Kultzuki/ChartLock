@@ -15,6 +15,7 @@ import {
 import type { PharmacyWorkspaceView, PolicyDenialReceipt } from "@/lib/types";
 
 interface PharmacyReviewPanelProps {
+  assistant: React.ReactNode;
   workspace: PharmacyWorkspaceView | null;
   running: boolean;
   denialReceipt: PolicyDenialReceipt | null;
@@ -40,9 +41,9 @@ function getOutcomeDisplay(
 ) {
   if (outcome === "history_unresolved" && factVerification === "entered_in_error") {
     return {
-      title: "Earlier report withdrawn · History unresolved",
-      subtitle: "The earlier penicillin reaction report was withdrawn as entered in error.",
-      summary: `No active patient-attributed reaction report remains in shared care. Withdrawing the earlier report does not establish that ${drugName} is safe or confirm absence of allergy; independent human review remains required.`,
+      title: "Earlier report removed · History still unclear",
+      subtitle: "The doctor removed the earlier report because it was incorrect.",
+      summary: `Ask the doctor to review the patient’s history. Removing this report does not rule out an allergy or confirm that ${drugName} is safe.`,
       tone: "amber" as const,
     };
   }
@@ -50,23 +51,23 @@ function getOutcomeDisplay(
     case "review_required":
       return {
         title: "Review required",
-        subtitle: "Possible conflict found — a doctor and pharmacist must review this medicine.",
+        subtitle: "A possible conflict needs review by a doctor and a pharmacist.",
         summary: `${drugName} belongs to the penicillin family, and the doctor shared an unconfirmed note about a past rash after penicillin. This warning does not confirm an allergy or prescribe a different medicine.`,
         tone: "amber" as const,
       };
     case "history_unresolved":
       return {
         title: "History unresolved",
-        subtitle: "No reaction warnings have been shared yet.",
-        summary: `The doctor has not shared any reaction updates for ${patientName} yet. Because information may still be missing, not seeing a warning never means a medicine is automatically safe.`,
+        subtitle: "This check found no shared reaction warnings.",
+        summary: `Ask the doctor to check ${patientName}’s history. A missing warning does not prove the medicine is safe.`,
         tone: "amber" as const,
       };
     case "source_unavailable":
       return {
-        title: "Shared history unavailable",
-        subtitle: "Could not reach shared warnings right now.",
+        title: "Shared warnings unavailable",
+        subtitle: "We couldn’t check for shared warnings.",
         summary:
-          "Do not assume this medicine is safe. Try checking again once the connection returns.",
+          "Try again when the connection returns. This result cannot tell you if the medicine is safe.",
         tone: "crimson" as const,
       };
     case "access_restricted":
@@ -79,9 +80,9 @@ function getOutcomeDisplay(
     case "verification_pending":
       return {
         title: "Update pending",
-        subtitle: "The earlier reaction report is blocked while a withdrawal finishes verifying.",
+        subtitle: "The earlier report is blocked while ChartLock checks the correction.",
         summary:
-          "Do not rely on any earlier alert or assume this medicine is safe. Re-check shared history once delivery finishes verifying.",
+          "Wait for the correction to arrive, then check again. Do not use the earlier alert to judge safety.",
         tone: "amber" as const,
       };
     case "no_match_in_scope":
@@ -89,21 +90,22 @@ function getOutcomeDisplay(
         title: "No matching shared warning",
         subtitle: "None of the shared warnings match this medicine family.",
         summary:
-          "Clinical judgment is still required before approving or dispensing any medication.",
+          "A pharmacist still needs to review this medicine.",
         tone: "neutral" as const,
       };
     default:
       return {
         title: "History unresolved",
-        subtitle: "No reaction warnings have been shared yet.",
+        subtitle: "This check found no shared reaction warnings.",
         summary:
-          "Absence of a shared note never confirms that a medicine is safe.",
+          "A missing warning does not prove the medicine is safe.",
         tone: "amber" as const,
       };
   }
 }
 
 export function PharmacyReviewPanel({
+  assistant,
   workspace,
   running,
   denialReceipt,
@@ -166,12 +168,12 @@ export function PharmacyReviewPanel({
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-[#34594D]" strokeWidth={1.8} />
           <span>
             You are viewing {patientName}’s case as a{" "}
-            <strong className="font-semibold text-[#28352F]">hospital pharmacist</strong> checking a
-            new prescription. You can only see reaction warnings the doctor explicitly approved to
-            share—never {patientName}’s full private visit notes.
+            <strong className="font-semibold text-[#28352F]">hospital pharmacist</strong> reviewing a prescription. You can see warnings shared by the doctor, but you cannot open {patientName}’s full private visit notes.
           </span>
         </p>
       </section>
+
+      {assistant}
 
       {/* Primary Action Card: Proposed Medicine + Check Shared History */}
       <section
@@ -187,7 +189,7 @@ export function PharmacyReviewPanel({
               <Pill className="h-4 w-4" strokeWidth={1.85} />
             </span>
             <div>
-              <p className="text-[12px] font-medium text-[#6E7D75]">Medicine being ordered</p>
+              <p className="text-[12px] font-medium text-[#6E7D75]">Proposed medicine</p>
               {order ? (
                 <>
                   <h2 className="mt-0.5 text-[18px] font-semibold tracking-[-0.015em] text-[#28352F]">
@@ -195,8 +197,7 @@ export function PharmacyReviewPanel({
                   </h2>
                   <p className="mt-0.5 text-[14px] text-[#53625A]">{order.dose}</p>
                   <p className="mt-1 text-[13px] text-[#6E7D75]">
-                    Check whether {patientName}’s doctor shared any allergy or reaction warnings
-                    before reviewing this order.
+                    Check whether {patientName}’s doctor shared any reaction warnings for this medicine.
                   </p>
                 </>
               ) : (
@@ -235,20 +236,18 @@ export function PharmacyReviewPanel({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h2 className="text-[18px] font-semibold tracking-[-0.015em] text-[#28352F]">
-                    Shared update verified — fresh check required
+                    The correction arrived. Check again.
                   </h2>
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#F8EBCA] px-2.5 py-0.5 text-[11px] font-semibold text-[#9A5B13] ring-1 ring-[#ECD49E]">
-                    Re-check needed
+                    Check again
                   </span>
                 </div>
                 <p className="mt-1 text-[14px] font-medium text-[#28352F]">
-                  No active evaluation exists for the updated shared record yet.
+                  Pharmacy hasn’t checked the updated record yet.
                 </p>
                 <p className="mt-1.5 max-w-[62ch] text-[14px] leading-relaxed text-[#53625A]">
-                  The earlier reaction alert is now historical because the clinician withdrew the
-                  report. Click <strong className="font-semibold text-[#28352F]">Check shared history</strong>{" "}
-                  above to run a fresh check on the verified update. Withdrawing a report never
-                  establishes that this medicine is safe.
+                  The earlier alert is out of date. Select <strong className="font-semibold text-[#28352F]">Check shared history</strong>{" "}
+                  to review the corrected information. The correction alone cannot tell you if the medicine is safe.
                 </p>
               </div>
             </div>
@@ -262,9 +261,8 @@ export function PharmacyReviewPanel({
                   Ready to check shared warnings
                 </h2>
                 <p className="mt-1 max-w-[60ch] text-[14px] leading-relaxed text-[#53625A]">
-                  Click <strong className="font-medium text-[#28352F]">Check shared history</strong>{" "}
-                  above to look up any reaction updates the doctor shared for {patientName}. Not
-                  finding a warning never means a medicine is automatically safe.
+                  Select <strong className="font-medium text-[#28352F]">Check shared history</strong>{" "}
+                  to look for warnings shared by the doctor for {patientName}. A missing warning does not prove the medicine is safe.
                 </p>
               </div>
             </div>
@@ -294,7 +292,7 @@ export function PharmacyReviewPanel({
                   {updatePending && (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#F8EBCA] px-2.5 py-0.5 text-[11px] font-semibold text-[#9A5B13] ring-1 ring-[#ECD49E]">
                       <Clock className="h-3 w-3" strokeWidth={1.9} />
-                      Blocked until verified
+                      Waiting for confirmation
                     </span>
                   )}
                 </div>
@@ -308,7 +306,7 @@ export function PharmacyReviewPanel({
                 {evalResult.outcome === "review_required" && (
                   <div className="mt-4 grid gap-3 sm:grid-cols-2">
                     <div className="rounded-[10px] border border-[#EEDBB0] bg-white p-3.5">
-                      <div className="text-[12px] font-medium text-[#6E7D75]">Why it matched</div>
+                      <div className="text-[12px] font-medium text-[#6E7D75]">Why this medicine was flagged</div>
                       <div className="mt-0.5 text-[14px] font-semibold text-[#28352F]">
                         {evalResult.mapped_ingredient
                           ? `${evalResult.mapped_ingredient.charAt(0).toUpperCase() + evalResult.mapped_ingredient.slice(1)} is in the ${evalResult.mapped_class} family`
@@ -332,12 +330,12 @@ export function PharmacyReviewPanel({
                 )}
 
                 <p className="mt-3.5 text-[13px] text-[#6E7D75]">
-                  Human review only — ChartLock never prescribes or clears medication.
+                  A doctor and pharmacist must decide what to do next.
                 </p>
 
                 <details className="mt-4 rounded-[10px] border border-[#E3E5DF] bg-white p-3.5 text-[13px] text-[#53625A]">
                   <summary className="flex cursor-pointer list-none items-center justify-between font-semibold text-[#34594D]">
-                    <span>Supporting rule &amp; receipt details</span>
+                    <span>How this check works</span>
                     <ChevronDown className="h-4 w-4 shrink-0" strokeWidth={1.8} />
                   </summary>
                   <dl className="mt-3 space-y-2 border-t border-[#EFEFE9] pt-3 text-[12px]">
@@ -369,7 +367,7 @@ export function PharmacyReviewPanel({
                     )}
                     {workspace?.meko_trace_ref && (
                       <div className="flex flex-wrap justify-between gap-2">
-                        <dt className="text-[#6E7D75]">Independent check ID</dt>
+                        <dt className="text-[#6E7D75]">Check ID</dt>
                         <dd className="truncate font-mono-data text-[#53625A]">
                           {workspace.meko_trace_ref}
                         </dd>
@@ -388,22 +386,22 @@ export function PharmacyReviewPanel({
         {/* Separated Historical Outdated Alert Panel (never mixed into active evaluation) */}
         {outdatedHistoryDecision && (
           <div
-            aria-label="Previous historical alert"
+            aria-label="Earlier alert"
             className="flex flex-col gap-3 rounded-xl border border-[#E3E5DF] bg-[#FAFAF7] p-4 sm:flex-row sm:items-center sm:justify-between"
           >
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#F1F2EC] px-2.5 py-0.5 text-[11px] font-semibold text-[#53625A] ring-1 ring-[#CBD0C6]">
                   <History className="h-3 w-3" strokeWidth={1.9} />
-                  Historical — Outdated
+                  Out of date
                 </span>
                 <span className="text-[13px] font-semibold text-[#28352F]">
-                  Earlier Pharmacy alert superseded
+                  The earlier alert no longer applies
                 </span>
               </div>
               <p className="mt-1 max-w-[60ch] text-[13px] leading-relaxed text-[#53625A]">
                 {outdatedHistoryDecision.outdated_reason ??
-                  "An earlier reaction alert was marked outdated after a clinician withdrew the reported reaction."}
+                  "The doctor withdrew the report behind this alert. You can still review the original decision."}
               </p>
             </div>
             <button
@@ -414,7 +412,7 @@ export function PharmacyReviewPanel({
               className="inline-flex min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-[10px] border border-[#CBD0C6] bg-white px-3.5 py-1.5 text-[12px] font-semibold text-[#28352F] transition-colors hover:border-[#34594D] hover:text-[#34594D]"
             >
               <History className="h-3.5 w-3.5 text-[#34594D]" strokeWidth={1.8} />
-              Inspect outdated alert (Historical)
+              View earlier alert
             </button>
           </div>
         )}
@@ -429,11 +427,10 @@ export function PharmacyReviewPanel({
           <div className="max-w-[56ch]">
             <div className="flex items-center gap-2 text-[15px] font-semibold text-[#28352F]">
               <Lock className="h-4 w-4 shrink-0 text-[#34594D]" strokeWidth={1.85} />
-              Private doctor notes stay locked
+              Doctor’s notes are private
             </div>
             <p className="mt-1 text-[14px] leading-relaxed text-[#46564E]">
-              Pharmacists can see approved reaction warnings, but cannot open {patientName}’s full
-              hospital visit notes or personal history. Test that privacy lock here.
+              Pharmacists can see approved reaction warnings, but cannot open {patientName}’s visit notes. Select Check access to see why.
             </p>
           </div>
           <button
@@ -457,21 +454,20 @@ export function PharmacyReviewPanel({
                   Pharmacy can view shared updates. Full clinical notes are private.
                 </p>
                 <p className="mt-1 text-[13px] text-[#53625A]">
-                  Blocked as expected — ChartLock stopped this request before any doctor note was
-                  opened.
+                  Access blocked. ChartLock stopped the request before opening the note.
                 </p>
                 <details className="mt-2.5 text-[12px] text-[#6E7D75]">
                   <summary className="cursor-pointer font-medium text-[#34594D]">
-                    Proof of block
+                    Why was access blocked?
                   </summary>
                   <dl className="mt-2 space-y-1.5 rounded-lg border border-[#EFEFE9] bg-[#F7F7F2] p-3 text-[12px] text-[#53625A]">
                     <div>
                       <span className="font-medium text-[#28352F]">What happened: </span>
-                      Blocked before touching any private hospital note.
+                      No private notes were opened.
                     </div>
                     <div>
                       <span className="font-medium text-[#28352F]">Why: </span>
-                      Pharmacy accounts can only read approved shared warnings.
+                      Pharmacy can see only the warnings a doctor has agreed to share.
                     </div>
                     <div className="font-mono-data text-[11px] text-[#6E7D75]">
                       Receipt ID: {denialReceipt.denial_id}
