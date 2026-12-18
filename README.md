@@ -12,6 +12,20 @@ ChartLock is a working web application for ContextCon Challenge 06. It helps a d
 
 [Start the connected app](#run-the-connected-demo) · [Connected verification and limits](docs/connected-verification.md) · [Offline test report](docs/phase-6-eval/RESULTS.md)
 
+## Demo access for judges
+
+**Universal demo password for Doctor, Pharmacy and Billing** — `test123` (lowercase, no spaces).
+
+On the computer running the [connected demo](#run-the-connected-demo), open [ChartLock](http://127.0.0.1:13001). Select a role, leave the prefilled username unchanged, enter `test123` and select **Sign in**. Sign out before switching roles. The link works only on the host computer.
+
+On the prepared P-101 chart, try these three checks without changing the approved report.
+
+1. **Pharmacy** — Select **Check shared history** and wait for the check to finish. The result should be **Review required**.
+2. **Doctor** — Select **Summarize visits** to compare the two cited notes. Open **Decisions** to inspect the approved report and handoff.
+3. **Billing** — Select **Refresh claim**, then **Check access**. The claim is visible and the emergency note stays private.
+
+This public password is for synthetic demo records only. Anyone with access to the app can sign in as Doctor and approve changes. Keep the demo on loopback.
+
 ## Ask ChartLock
 
 In Ask ChartLock, choose **Summarize visits**, **Summarize medication** or **Summarize claim**. Expand any source label to inspect the evidence. Try a suggested question or ask “Tell me more” after an answer. The assistant uses the selected role’s records and keeps drafts private. A clinical handoff draft never triggers approval or sharing.
@@ -182,7 +196,7 @@ Use Docker with PostgreSQL 16, Rust and Cargo, Node.js with npm, and Python 3. R
 python3 -B scripts/connected.py check
 ```
 
-3. Start the API and production frontend. This permits provider requests, including pack checks at startup. The first initialization asks for a shared demo password. Later starts reuse the owner-only file at `.local-state/connected/demo-password.key`. Keep the password private. Anyone who knows it can sign in as Doctor and approve sharing.
+3. Start the API and production frontend. This permits provider requests, including pack checks at startup. At first initialization, enter `test123` to match the judge demo. Later starts reuse the owner-only file at `.local-state/connected/demo-password.key`. Never reuse this public demo password for other accounts.
 
 ```bash
 ./scripts/dev-up.sh --allow-provider
